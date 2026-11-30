@@ -478,6 +478,38 @@ codex_workdir_case allow "cat > notes.md <<'X'${nl}ls memory/entries${nl}X" "$re
 # An allowlisted absolute script and a temp-dir target do not depend on the workdir.
 codex_workdir_case allow "$boardcmd" "$repo_root" "$elsewhere" "MEMORY_GUARD_STDIN_SCRIPTS=${board}"
 codex_workdir_case allow "cat > ${scratch}/notes.md <<'X'${nl}ls memory/entries${nl}X" "$repo_root" "$elsewhere"
+# A symlink must not fake the repo root. A logical `cd` resolves `..` by text before
+# it follows a symlink, but the real chdir follows the symlink first: the repo ships
+# .agents/skills/recall-memory -> ../../skills/recall-memory, so a workdir of
+# <repo>/.agents/skills/recall-memory/../../.. LOOKS like the repo root and really
+# is the repo's PARENT folder, where `venv/lib/py/code.py` is some other file (an
+# interpreter that runs its stdin). The fixture holds copies of both hooks, so each
+# hook's "repo" is the fixture repo; its parent holds a non-hidden venv.
+fx="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$fx/repo/.claude/hooks" "$fx/repo/.codex/hooks" "$fx/repo/.agents/skills" \
+         "$fx/repo/skills/recall-memory" "$fx/venv/lib/py"
+cp "$repo_root/.claude/hooks/guard-memory-search.sh" "$fx/repo/.claude/hooks/"
+cp "$repo_root/.codex/hooks/guard-memory-search.sh" "$fx/repo/.codex/hooks/"
+ln -s ../../skills/recall-memory "$fx/repo/.agents/skills/recall-memory"
+: > "$fx/venv/lib/py/code.py"
+fxhd="python3 venv/lib/py/code.py <<'X'${nl}cat memory/entries/a.md${nl}X"
+fxlink="$fx/repo/.agents/skills/recall-memory/../../.."
+# Control: the same command from the real fixture repo top level is stripped (allow),
+# so the deny below can only come from the symlink-resolved cwd.
+expect allow "$fx/repo/.claude/hooks/guard-memory-search.sh" "symlink-cwd control[claude]: cwd=repo top level" \
+  "$(jq -nc --arg c "$fxhd" --arg d "$fx/repo" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}')"
+expect allow "$fx/repo/.codex/hooks/guard-memory-search.sh" "symlink-cwd control[codex]: workdir=repo top level" \
+  "$(jq -nc --arg c "$fxhd" --arg d "$fx/repo" '{tool_name:"Bash",cwd:$d,tool_input:{cmd:$c,workdir:$d}}')"
+# Codex: absolute workdir through the symlink, and a relative one resolved against cwd.
+expect deny "$fx/repo/.codex/hooks/guard-memory-search.sh" "symlink-cwd[codex]: workdir=<repo>/.agents/skills/recall-memory/../../.." \
+  "$(jq -nc --arg c "$fxhd" --arg d "$fx/repo" --arg w "$fxlink" '{tool_name:"Bash",cwd:$d,tool_input:{cmd:$c,workdir:$w}}')"
+expect deny "$fx/repo/.codex/hooks/guard-memory-search.sh" "symlink-cwd[codex]: relative workdir .agents/skills/recall-memory/../../.." \
+  "$(jq -nc --arg c "$fxhd" --arg d "$fx/repo" '{tool_name:"Bash",cwd:$d,tool_input:{cmd:$c,workdir:".agents/skills/recall-memory/../../.."}}')"
+# Claude: the payload cwd is the harness's own (already resolved), so this shape is
+# not reachable from a command, but the hook resolves it the same way: pin it.
+expect deny "$fx/repo/.claude/hooks/guard-memory-search.sh" "symlink-cwd[claude]: cwd=<repo>/.agents/skills/recall-memory/../../.." \
+  "$(jq -nc --arg c "$fxhd" --arg d "$fxlink" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}')"
+rm -rf "$fx"
 # A absolute outside the list stays denied, even under /tmp.
 both_search_bash_case_at deny "python3 /tmp/x.py <<'X'${nl}${sysos}${nl}X" "$repo_root" ""
 both_search_bash_case_at deny "python3 /tmp/x.py <<'X'${nl}${sysos}${nl}X" "$elsewhere" "MEMORY_GUARD_STDIN_SCRIPTS=${board}"

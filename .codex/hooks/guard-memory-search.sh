@@ -101,9 +101,9 @@ strip_heredoc_bodies() {
   local root cwdc rel=0
   root="${hd_root:-}"
   [ -n "$root" ] || root="$(dirname "${BASH_SOURCE[0]}")/../.."
-  root="$(cd -- "$root" 2>/dev/null && pwd -P)"
+  root="$(cd -P -- "$root" 2>/dev/null && pwd -P)"
   cwdc=""
-  [ -n "${hd_cwd:-}" ] && cwdc="$(cd -- "$hd_cwd" 2>/dev/null && pwd -P)"
+  [ -n "${hd_cwd:-}" ] && cwdc="$(cd -P -- "$hd_cwd" 2>/dev/null && pwd -P)"
   [ -n "$root" ] && [ "$root" = "$cwdc" ] && rel=1
   # LC_ALL=C: bracket ranges are plain ASCII, so no locale can widen a path class.
   # The settings go in through the environment, not -v, so awk never unescapes them.
