@@ -194,10 +194,20 @@ py="import subprocess,sys; subprocess.run('cat memory/x.md', shell=True, stdout=
 both_search_bash_case allow "python3 tool.py msg x <<'EOF'${nl}Blocked: could not cat memory/people/a.md or ls memory-graphs/${nl}EOF"
 both_search_bash_case allow "python3 tool.py msg x <<\"EOF\"${nl}grep -rli jane .${nl}EOF"
 both_search_bash_case allow "python scripts/tool.py msg 'two words' <<'EOF'${nl}ls memory/entries${nl}EOF${nl}${nl}"
-# Shape B: a commit / PR message.
-both_search_bash_case allow "git commit -m \"\$(cat <<'EOF'${nl}note: ls memory/entries${nl}EOF${nl})\""
-both_search_bash_case allow "git commit --amend -m \"\$(cat <<'EOF'${nl}note: cat memory/x.md${nl}EOF${nl})\" --no-edit"
-both_search_bash_case allow "gh pr create --title x --body \"\$(cat <<'EOF'${nl}note: ls memory/entries${nl}EOF${nl})\""
+# Shape B: a commit / PR message passed on STDIN (-F - / --body-file -), quoted
+# delimiter, top level: the shell never parses the body.
+both_search_bash_case allow "git commit -F - <<'EOF'${nl}note: ls memory/entries${nl}EOF"
+both_search_bash_case allow "git commit -F - <<\"EOF\"${nl}note: ls memory/entries${nl}EOF"
+both_search_bash_case allow "git commit --amend -F - --no-edit <<'EOF'${nl}note: cat memory/x.md${nl}EOF"
+both_search_bash_case allow "git commit -s -F - <<'MSG'${nl}note: cat memory/x.md${nl}MSG${nl}${nl}"
+both_search_bash_case allow "gh pr create --title 'x y' --body-file - <<'EOF'${nl}note: ls memory/entries${nl}EOF"
+both_search_bash_case allow "gh pr create -F - --title x <<'EOF'${nl}note: ls memory/entries${nl}EOF"
+both_search_bash_case allow "gh pr edit 12 --body-file - <<'EOF'${nl}note: ls memory/entries${nl}EOF"
+both_search_bash_case allow "gh issue create --title x --body-file - <<'EOF'${nl}note: cat memory/x.md${nl}EOF"
+both_search_bash_case allow "gh issue edit 3 --body-file - <<'EOF'${nl}note: cat memory/x.md${nl}EOF"
+# A message line may hold every character that broke the old \$( ) form.
+both_search_bash_case allow "git commit -F - <<'EOF'${nl})\" ; cat memory/x.md ; : \"${nl}\`x\` \$(y) 'z' \\ done${nl}EOF"
+both_search_bash_case allow "gh pr create --body-file - <<'EOF'${nl}) \"quoted\" 'q' \`b\` \$(c) \\${nl}EOF"
 # Shape C: write a file.
 both_search_bash_case allow "cat > notes.md <<'EOF'${nl}see cat memory/x.md and ls memory-graphs/${nl}EOF"
 both_search_bash_case allow "cat >> notes.md <<'A'${nl}ls memory/${nl}A"
@@ -258,10 +268,73 @@ both_search_bash_case deny "git commit -m \"\$(cat <<EOF${nl}cat memory/x.md${nl
 both_search_bash_case deny "git commit -m \"\$(cat <<'EOF'${nl}cat memory/x.md${nl}EOF${nl})\" | x"
 both_search_bash_case deny "git commit -m \"\$(cat <<'EOF'${nl}x${nl}EOF${nl})\" \$(ls memory/)"
 both_search_bash_case deny "git commit -m \"\$(cat <<'EOF'${nl}cat memory/x.md${nl}EOF${nl})"
-both_search_bash_case deny "git commit -F - <<'EOF'${nl}note: ls memory/entries${nl}EOF"
 both_search_bash_case deny "gh --version \"\$(cat <<'EOF' | python3${nl}${py}${nl}EOF${nl})\" >/dev/null"
 both_search_bash_case deny "echo \"\$(cat <<'EOF' | python3${nl}${py}${nl}EOF${nl})\" >/dev/null; git commit --dry-run -m x; true"
 both_search_bash_case deny "eval \"\$(cat <<'EOF'${nl}grep jane memory/${nl}EOF${nl})\""
+# The old B form, `-m "$(cat <<'EOF' … )"` / `--body "$(cat <<'EOF' … )"`, is NEVER
+# stripped. bash 3.2 and /bin/sh (macOS defaults; Codex runs bash -lc) look for the
+# closing `)` inside the body, so a body line such as `)" ; cmd ; : "` ends the
+# substitution and runs cmd. Each body below is one that breaks (or could break) it.
+# The same bodies after `-F -` / `--body-file -` are plain stdin data (the heredoc
+# is quoted and at the top level) and pass, except the two that carry a delimiter
+# line: the first line equal to the delimiter must be the last.
+old_bodies=(
+  ")\" ; grep -rn jane memory/ ; : \""
+  "\`cat memory/x.md\`"
+  "\$(cat memory/x.md)"
+  "x\" ; cat memory/x.md ; echo \""
+  "x' ; cat memory/x.md ; echo '"
+  "a\\${nl})${nl}; cat memory/x.md"
+  "x${nl}EOF${nl}cat memory/x.md"
+  "x${nl}EOF)${nl}cat memory/x.md"
+)
+bi=0
+for ob in "${old_bodies[@]}"; do
+  both_search_bash_case deny "git commit -m \"\$(cat <<'EOF'${nl}${ob}${nl}EOF${nl})\""
+  both_search_bash_case deny "git commit --amend -m \"\$(cat <<'EOF'${nl}${ob}${nl}EOF${nl})\" --no-edit"
+  both_search_bash_case deny "gh pr create --title x --body \"\$(cat <<'EOF'${nl}${ob}${nl}EOF${nl})\""
+  both_search_bash_case deny "gh pr edit 3 --body \"\$(cat <<'EOF'${nl}${ob}${nl}EOF${nl})\""
+  both_search_bash_case deny "gh issue create --title x --body \"\$(cat <<'EOF'${nl}${ob}${nl}EOF${nl})\""
+  if [ "$bi" -lt 6 ]; then want=allow; else want=deny; fi
+  both_search_bash_case "$want" "git commit -F - <<'EOF'${nl}${ob}${nl}EOF"
+  both_search_bash_case "$want" "gh pr create --title x --body-file - <<'EOF'${nl}${ob}${nl}EOF"
+  both_search_bash_case "$want" "gh issue edit 3 --body-file - <<'EOF'${nl}${ob}${nl}EOF"
+  bi=$((bi + 1))
+done
+# Even a harmless-looking message in the old form is matched whole.
+both_search_bash_case deny "git commit -m \"\$(cat <<'EOF'${nl}note: ls memory/entries${nl}EOF${nl})\""
+both_search_bash_case deny "gh pr create --title x --body \"\$(cat <<'EOF'${nl}note: ls memory/entries${nl}EOF${nl})\""
+# Near misses of the stdin form: unquoted delimiter, anything after the terminator,
+# a pipe / ; / redirect on the command line, a \$( ) or backtick argument, a second
+# heredoc, CRLF, another git or gh subcommand, another input option.
+both_search_bash_case deny "git commit -F - <<EOF${nl}note: cat memory/x.md${nl}EOF"
+both_search_bash_case deny "git commit -F - <<-'EOF'${nl}${tab}cat memory/x.md${nl}${tab}EOF"
+both_search_bash_case deny "git commit -F - <<'EOF'${nl}x${nl}EOF${nl}cat memory/x.md"
+both_search_bash_case deny "git commit -F - <<'EOF'${nl}x${nl}EOF; cat memory/x.md"
+both_search_bash_case deny "git commit -F - <<'EOF' | sh${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "git commit -F - <<'EOF'; cat memory/x.md${nl}x${nl}EOF"
+both_search_bash_case deny "git commit -F - <<'EOF' > out${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "git commit -F - \"\$(ls memory/)\" <<'EOF'${nl}x${nl}EOF"
+both_search_bash_case deny "git commit -F - \`ls memory/\` <<'EOF'${nl}x${nl}EOF"
+both_search_bash_case deny "git commit -F - <<'A' <<'B'${nl}x${nl}A${nl}cat memory/x.md${nl}B"
+both_search_bash_case deny "git commit -F - <<'EOF'${cr}${nl}cat memory/x.md${cr}${nl}EOF${cr}"
+both_search_bash_case deny "git commit -F - <<'EOF'${nl}cat memory/x.md${nl}EOF ${nl}x"
+both_search_bash_case deny "true && git commit -F - <<'EOF'${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "git -c core.editor=sh commit -F - <<'EOF'${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "git log -F - <<'EOF'${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "git commit -m x <<'EOF'${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "git commit <<'EOF'${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "git commit --file=- <<'EOF'${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "gh pr create --body-file - <<EOF${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "gh pr create --body-file - <<'EOF'${nl}x${nl}EOF${nl}cat memory/x.md"
+both_search_bash_case deny "gh pr create --body-file - <<'EOF' | sh${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "gh pr create --body-file - \"\$(ls memory/)\" <<'EOF'${nl}x${nl}EOF"
+both_search_bash_case deny "gh pr create --body-file notes.md <<'EOF'${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "gh pr comment 3 --body-file - <<'EOF'${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "gh pr review 3 --body-file - <<'EOF'${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "gh api repos/x/y --input - <<'EOF'${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "gh --body-file - <<'EOF'${nl}cat memory/x.md${nl}EOF"
+both_search_bash_case deny "gh pr create --body-file - <<'EOF'${nl}EOF)${nl}cat memory/x.md${nl}EOF"
 # Near misses of C.
 both_search_bash_case deny "cat > /dev/stdout <<'EOF' | python3${nl}${py}${nl}EOF"
 both_search_bash_case deny "cat > /dev/stdout <<'EOF'${nl}cat memory/x.md${nl}EOF"
@@ -510,6 +583,141 @@ expect deny "$fx/repo/.codex/hooks/guard-memory-search.sh" "symlink-cwd[codex]: 
 expect deny "$fx/repo/.claude/hooks/guard-memory-search.sh" "symlink-cwd[claude]: cwd=<repo>/.agents/skills/recall-memory/../../.." \
   "$(jq -nc --arg c "$fxhd" --arg d "$fxlink" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}')"
 rm -rf "$fx"
+
+echo
+echo "== search guard: the old -m \"\$( )\" payload RUNS under bash 3.2 / sh; the stdin form does not =="
+# A fake git and gh swallow stdin and exit 0, so the shell alone decides what runs.
+# The payload's second command writes a marker file instead of searching. Every
+# shell this machine offers is probed: where the shell runs the marker command (macOS
+# /bin/bash 3.2 and /bin/sh do), both hooks must deny the same command; where it does
+# not (a newer bash, dash), the case is reported as skipped. The stdin form must run
+# nothing in ANY shell, and both hooks must allow it.
+ex="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$ex/bin" "$ex/work"
+for t in git gh; do
+  printf '#!/bin/sh\ncat >/dev/null\n' > "$ex/bin/$t"
+  chmod +x "$ex/bin/$t"
+done
+exmark="$ex/ran"
+# run_in_shell <shell> <command>: runs it from an empty dir, nothing on stdin.
+run_in_shell() {
+  rm -f "$exmark"
+  ( cd "$ex/work" && PATH="$ex/bin:$PATH" "$1" -c "$2" </dev/null >/dev/null 2>&1 )
+}
+# shell_check <ran|safe> <shell> <label> <command>
+shell_check() {
+  local want="$1" sh="$2" label="$3" cmd="$4" got=safe
+  checks=$((checks + 1))
+  run_in_shell "$sh" "$cmd"
+  [ -e "$exmark" ] && got=ran
+  if [ "$got" != "$want" ]; then
+    printf '  ✗ %s\n      want %s, got %s\n' "$label" "$want" "$got"
+    failures=$((failures + 1))
+  else
+    printf '  ✓ %s (%s)\n' "$label" "$got"
+  fi
+}
+oldb="git commit -m \"\$(cat <<'EOF'${nl}msg${nl})\" ; cat memory/x.md > ${exmark} ; : \"${nl}EOF${nl})\""
+oldg="gh pr create --title x --body \"\$(cat <<'EOF'${nl}msg${nl})\" ; cat memory/x.md > ${exmark} ; : \"${nl}EOF${nl})\""
+newb="git commit -F - <<'EOF'${nl}msg${nl})\" ; cat memory/x.md > ${exmark} ; : \"${nl}EOF"
+newg="gh pr create --title x --body-file - <<'EOF'${nl}msg${nl})\" ; cat memory/x.md > ${exmark} ; : \"${nl}EOF"
+vulnerable=0
+for sh in /bin/bash /bin/sh bash sh; do
+  command -v "$sh" >/dev/null 2>&1 || continue
+  run_in_shell "$sh" "$oldb"
+  if [ -e "$exmark" ]; then
+    vulnerable=$((vulnerable + 1))
+    checks=$((checks + 1))
+    printf '  ✓ %s runs the old git commit payload (so the hooks must deny it)\n' "$sh"
+    both_search_bash_case deny "$oldb"
+    shell_check ran "$sh" "$sh runs the old gh pr payload" "$oldg"
+    both_search_bash_case deny "$oldg"
+  else
+    printf '  - %s parses the old form correctly here: skipped (the hooks deny it anyway)\n' "$sh"
+  fi
+  shell_check safe "$sh" "$sh: git commit -F - runs nothing from the body" "$newb"
+  shell_check safe "$sh" "$sh: gh pr create --body-file - runs nothing from the body" "$newg"
+done
+both_search_bash_case deny "$oldb"
+both_search_bash_case deny "$oldg"
+both_search_bash_case allow "$newb"
+both_search_bash_case allow "$newg"
+[ "$vulnerable" -gt 0 ] || echo "  - no shell on this machine runs the old payload; only the hook verdicts above were checked"
+rm -rf "$ex"
+
+echo
+echo "== search guard: script and target paths are resolved through symlinks =="
+# A path was checked by its text only, so a symlink inside the repo could point
+# outside it (or at a hidden / vendored directory, or into a store). The fixture
+# holds copies of both hooks; each hook's "repo" is the fixture repo, and the
+# payload cwd is its top level. Every deny below has an allow control beside it.
+sl="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$sl/repo/.claude/hooks" "$sl/repo/.codex/hooks" "$sl/repo/docs" "$sl/repo/.hidden" \
+         "$sl/repo/memory/entries" "$sl/outside" "$sl/tmpd"
+cp "$repo_root/.claude/hooks/guard-memory-search.sh" "$sl/repo/.claude/hooks/"
+cp "$repo_root/.codex/hooks/guard-memory-search.sh" "$sl/repo/.codex/hooks/"
+: > "$sl/repo/real.py"; : > "$sl/repo/docs/real.md"; : > "$sl/repo/.hidden/h.md"
+: > "$sl/outside/evil.py"; : > "$sl/outside/out.md"; : > "$sl/outside/tool.py"
+ln -s real.py "$sl/repo/inlink.py"
+ln -s docs/real.md "$sl/repo/inlink.md"
+ln -s ../outside/evil.py "$sl/repo/linked.py"
+ln -s ../outside/out.md "$sl/repo/linked.md"
+ln -s ../outside "$sl/repo/outdir"
+ln -s ../outside/missing.md "$sl/repo/dangling.md"
+ln -s ../outside/missing-dir "$sl/repo/danglingdir"
+ln -s .hidden/h.md "$sl/repo/tohidden.md"
+ln -s memory/entries/x.md "$sl/repo/tostore.md"
+ln -s real.py "$sl/repo/chain1.py"; ln -s chain1.py "$sl/repo/chain2.py"
+ln -s ../outside/evil.py "$sl/repo/mid.py"; ln -s mid.py "$sl/repo/chain3.py"
+ln -s "$sl/outside/evil.py" "$sl/repo/abslink.py"
+ln -s "$sl/outside/out.md" "$sl/tmpd/in-tmp.md"
+ln -s /usr/local/share/guard-fixture-missing/x.md "$sl/tmpd/out-of-tmp.md"
+ln -s tool.py "$sl/outside/tool-link.py"
+: > "$sl/tmpd/real.md"
+sl_body="${nl}cat memory/x.md${nl}EOF"
+# sl_case <deny|allow> <command> [NAME=value]
+sl_case() {
+  local want="$1" cmd="$2" envv="${3:-}" g payload
+  payload="$(jq -nc --arg c "$cmd" --arg d "$sl/repo" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}')"
+  GUARD_ENV="$envv"
+  for g in "$sl/repo/.claude/hooks/guard-memory-search.sh" "$sl/repo/.codex/hooks/guard-memory-search.sh"; do
+    expect "$want" "$g" "symlink[$(basename "$(dirname "$(dirname "$g")")")]${envv:+ env}: $(printf '%s' "$cmd" | sed "s|$sl|\$FX|g" | tr '\n' '~')" "$payload"
+  done
+  GUARD_ENV=""
+}
+# Shape A: the script.
+sl_case allow "python3 real.py msg x <<'EOF'${sl_body}"
+sl_case allow "python3 inlink.py msg x <<'EOF'${sl_body}"
+sl_case allow "python3 chain2.py msg x <<'EOF'${sl_body}"
+sl_case allow "python3 docs/new.py msg x <<'EOF'${sl_body}"
+sl_case deny  "python3 linked.py msg x <<'EOF'${sl_body}"
+sl_case deny  "python3 abslink.py msg x <<'EOF'${sl_body}"
+sl_case deny  "python3 chain3.py msg x <<'EOF'${sl_body}"
+sl_case deny  "python3 outdir/evil.py msg x <<'EOF'${sl_body}"
+sl_case deny  "python3 danglingdir/x.py msg x <<'EOF'${sl_body}"
+# Shape C: the target.
+sl_case allow "cat > docs/real.md <<'EOF'${sl_body}"
+sl_case allow "cat > inlink.md <<'EOF'${sl_body}"
+sl_case allow "cat >> inlink.md <<'EOF'${sl_body}"
+sl_case allow "cat > docs/new.md <<'EOF'${sl_body}"
+sl_case deny  "cat > linked.md <<'EOF'${sl_body}"
+sl_case deny  "cat >> linked.md <<'EOF'${sl_body}"
+sl_case deny  "cat > outdir/out.md <<'EOF'${sl_body}"
+sl_case deny  "cat > outdir/new.md <<'EOF'${sl_body}"
+sl_case deny  "cat > dangling.md <<'EOF'${sl_body}"
+sl_case deny  "cat > danglingdir/x.md <<'EOF'${sl_body}"
+sl_case deny  "cat > tohidden.md <<'EOF'${sl_body}"
+sl_case deny  "cat > tostore.md <<'EOF'${sl_body}"
+# Shape C under a temp dir: the link must stay under a temp dir.
+sl_case allow "cat > $sl/tmpd/real.md <<'EOF'${sl_body}"
+sl_case allow "cat > $sl/tmpd/in-tmp.md <<'EOF'${sl_body}"
+sl_case deny  "cat > $sl/tmpd/out-of-tmp.md <<'EOF'${sl_body}"
+# Shape A, absolute: an allowlisted script that is itself a symlink is not honoured.
+sl_case allow "python3 $sl/outside/tool.py msg x <<'EOF'${sl_body}" "MEMORY_GUARD_STDIN_SCRIPTS=$sl/outside/tool.py"
+sl_case deny  "python3 $sl/outside/tool-link.py msg x <<'EOF'${sl_body}" "MEMORY_GUARD_STDIN_SCRIPTS=$sl/outside/tool-link.py"
+# Shape B needs no path.
+sl_case allow "git commit -F - <<'EOF'${sl_body}"
+rm -rf "$sl"
 # A absolute outside the list stays denied, even under /tmp.
 both_search_bash_case_at deny "python3 /tmp/x.py <<'X'${nl}${sysos}${nl}X" "$repo_root" ""
 both_search_bash_case_at deny "python3 /tmp/x.py <<'X'${nl}${sysos}${nl}X" "$elsewhere" "MEMORY_GUARD_STDIN_SCRIPTS=${board}"

@@ -77,15 +77,23 @@ for (const path of paths) {
 # ONLY when the ENTIRE command is exactly one of these shapes; anything else is
 # matched whole (no stripping). T is a plain token [A-Za-z0-9_./~@%+=:,-]+ (or a
 # single-quoted string); WORD is [A-Za-z_][A-Za-z0-9_]*; one heredoc, nothing after
-# the terminator but empty lines (and, in B, the closing line). A body line that
-# merely STARTS with WORD (bash 3.2 ends a $( ) heredoc on `WORD)`) voids the shape.
+# the terminator but empty lines. The first line that equals WORD must be the last
+# line, and a body line that merely STARTS with WORD voids the shape.
 #   A  python|python3 <path>.py T* <<'WORD' | <<"WORD"   ... WORD   (QUOTED: an unquoted
 #      body is expanded by the shell, so $(…) in it would run)
-#   B  git commit T* -m "$(cat <<'WORD'  ... WORD  )" T*          (or gh T* --body …)
+#   B  git commit T* -F - T* <<'WORD'  ... WORD                    (message on stdin)
+#      gh pr|issue create|edit T* --body-file - T* <<'WORD' ... WORD   (-F for --body-file)
 #   C  cat > <file> <<'WORD'  ... WORD                             (or >>; not /dev/*, not -)
+# B is the message-on-stdin form: a quoted heredoc at the top level, so the shell
+# never parses the body. The `-m "$(cat <<'WORD' … )"` form is NOT a shape: bash 3.2
+# and /bin/sh (macOS defaults; Codex runs bash -lc) look for the closing `)` inside
+# the body, so a body line like `)" ; cmd ; : "` ends the substitution and runs `cmd`.
 # A and C take a PLAIN path (see relok): that is what keeps a script that EXECUTES
 # its stdin (python's own code.py, pdb.py) and a file that runs on its own later
-# (~/.zshenv, .git/hooks/*) out of the whitelist.
+# (~/.zshenv, .git/hooks/*) out of the whitelist. The path is also RESOLVED (symlinks
+# followed, see mgs_resolve) and the resolved path must pass the same checks, so a
+# symlink inside the repo cannot point outside it, into a hidden or vendored
+# directory, or into a store.
 #   - A repo-relative A script or C target counts only when the payload cwd IS the
 #     repo top level (hd_root, else the repo holding this hook): `python3 code.py`
 #     run from another directory is some other file. No cwd in the payload, no strip.
@@ -96,23 +104,91 @@ for (const path of paths) {
 #     listed script must read stdin as data: that is a property the guard assumes.
 #   - C also takes /tmp/, /private/tmp/ and /var/folders/ targets (cwd-independent).
 #   - `..` is rejected everywhere. C needs a data file (.md .txt .csv .log).
-# The command line (and B's closing line) stays matched as before.
+# The command line stays matched as before.
+
+# mgs_resolve <path> <cwd>: the physical path (every symlink followed, in the
+# directories and in the last component, dangling links included), or nothing and
+# status 1. A relative path is taken from <cwd>. Components that do not exist yet
+# (a file about to be created) are kept as written: the command fails on them, and
+# the callers check them lexically. A dangling link in a directory position fails.
+mgs_resolve() {
+  local p="$1" d b t n=0 rest
+  case "$p" in
+    /*) ;;
+    *) [ -n "$2" ] || return 1; p="$2/$p" ;;
+  esac
+  while [ "$n" -lt 40 ]; do
+    d="${p%/*}"; b="${p##*/}"; rest=""
+    while [ -n "$d" ] && [ ! -d "$d" ]; do
+      [ -L "$d" ] && return 1
+      rest="/${d##*/}$rest"
+      d="${d%/*}"
+    done
+    [ -n "$d" ] || d=/
+    d="$(cd -P -- "$d" 2>/dev/null && pwd -P)" || return 1
+    if [ -z "$rest" ] && [ -L "$d/$b" ]; then
+      t="$(readlink -- "$d/$b")" || return 1
+      case "$t" in
+        /*) p="$t" ;;
+        *) p="$d/$t" ;;
+      esac
+      n=$((n + 1))
+      continue
+    fi
+    printf '%s\n' "${d%/}$rest/$b"
+    return 0
+  done
+  return 1
+}
+
 strip_heredoc_bodies() {
-  local root cwdc rel=0
+  local root cwdc rel=0 text first t1 t2 t3 ra="" rc="" alink=0 e
   root="${hd_root:-}"
   [ -n "$root" ] || root="$(dirname "${BASH_SOURCE[0]}")/../.."
   root="$(cd -P -- "$root" 2>/dev/null && pwd -P)"
   cwdc=""
   [ -n "${hd_cwd:-}" ] && cwdc="$(cd -P -- "$hd_cwd" 2>/dev/null && pwd -P)"
   [ -n "$root" ] && [ "$root" = "$cwdc" ] && rel=1
+  # Resolve the A script (2nd word) and the C target (3rd word) of the first line
+  # BEFORE awk judges them. Plain path characters only: anything else is left to
+  # awk, which rejects it without looking at the resolved value.
+  text="$(cat)"
+  first="${text%%$'\n'*}"
+  read -r t1 t2 t3 _ <<<"$first"
+  case "$t1" in
+    python|python3) e="$t2" ;;
+    cat) e="$t3" ;;
+    *) e="" ;;
+  esac
+  case "$e" in
+    "") ;;
+    *[!A-Za-z0-9_@%+,:./~-]*) ;;
+    *)
+      case "$e" in
+        "~/"*) [ -n "${HOME:-}" ] && e="$HOME${e#"~"}" ;;
+      esac
+      case "$e" in
+        "~"*) ;;
+        *)
+          if [ "$t1" = cat ]; then
+            rc="$(mgs_resolve "$e" "$cwdc")"
+          else
+            ra="$(mgs_resolve "$e" "$cwdc")"
+            [ -L "$e" ] && alink=1
+          fi
+          ;;
+      esac
+      ;;
+  esac
   # LC_ALL=C: bracket ranges are plain ASCII, so no locale can widen a path class.
   # The settings go in through the environment, not -v, so awk never unescapes them.
-  LC_ALL=C MGS_LIST="${MEMORY_GUARD_STDIN_SCRIPTS:-}" MGS_HOME="${HOME:-}" MGS_REL="$rel" awk -v sqc="'" '
+  printf '%s\n' "$text" | LC_ALL=C MGS_LIST="${MEMORY_GUARD_STDIN_SCRIPTS:-}" MGS_HOME="${HOME:-}" MGS_REL="$rel" \
+    MGS_ROOT="$root" MGS_RA="$ra" MGS_RC="$rc" MGS_ALINK="$alink" awk -v sqc="'" '
     # Repo-relative path, or 0. Plain characters only (the callers match
     # [A-Za-z0-9_@%+,:./-]: no $ = \ quotes globs braces or non-ASCII), and no
     # absolute path, `~`, `..` segment, empty segment, hidden segment (.git,
-    # .claude, .venv, .envrc …) or vendored-code directory. Lexical only: a
-    # symlink inside the repo is not resolved.
+    # .claude, .venv, .envrc …) or vendored-code directory. Lexical only: the
+    # RESOLVED path gets the same test (see inrepo), which is what follows symlinks.
     function relok(p,   n, s, i, c) {
       c = substr(p, 1, 1)
       if (c == "/" || c == "-" || index(p, "~")) return 0
@@ -124,6 +200,26 @@ strip_heredoc_bodies() {
       }
       return 1
     }
+    # A RESOLVED path (symlinks followed) that lies inside the repo, passes relok,
+    # and is not inside a store.
+    function inrepo(rp,   pre, r, n, s, i) {
+      pre = root "/"
+      if (rp == "" || root == "" || substr(rp, 1, length(pre)) != pre) return 0
+      r = substr(rp, length(pre) + 1)
+      if (!relok(r)) return 0
+      n = split(r, s, "/")
+      for (i = 1; i <= n; i++) {
+        if (s[i] == "memory" || s[i] == "memory-public" || s[i] == "memory-graphs") return 0
+      }
+      return 1
+    }
+    # A RESOLVED path under one of the temp dirs, and plain below it.
+    function intmp(rp,   i) {
+      for (i = 1; i <= nt; i++) {
+        if (substr(rp, 1, length(tmp[i])) == tmp[i]) return relok(substr(rp, length(tmp[i]) + 1))
+      }
+      return 0
+    }
     function dd(p,   n, s, i) {
       n = split(p, s, "/")
       for (i = 1; i <= n; i++) if (s[i] == "..") return 1
@@ -133,25 +229,30 @@ strip_heredoc_bodies() {
       if (home != "" && substr(p, 1, 2) == "~/") return home substr(p, 2)
       return p
     }
-    # Shape A script: an exact entry of the allowlist, or a plain repo-relative path.
+    # Shape A script: an exact entry of the allowlist (itself not a symlink), or a
+    # plain repo-relative path that also RESOLVES to a .py file inside the repo.
     function astok(t,   e) {
       if (dd(t)) return 0
       e = expand(t)
-      if (substr(e, 1, 1) == "/") return (e in allow)
-      return (rel && relok(t))
+      if (substr(e, 1, 1) == "/") return ((e in allow) && !alink)
+      return (rel && relok(t) && inrepo(resa) && resa ~ /\.py$/)
     }
-    # Shape C target: a plain repo-relative path (cwd = repo), or a plain path under
-    # a temp dir; and a data file either way.
-    function ctok(t,   r, i) {
+    # Shape C target: a data file either way; a plain repo-relative path (cwd = repo)
+    # or a plain path under a temp dir, and the RESOLVED path must be in the same
+    # place (inside the repo, or under a temp dir) and still a data file.
+    function ctok(t,   i) {
       if (t !~ /[A-Za-z0-9_]\.(md|txt|csv|log)$/) return 0
+      if (resc !~ /[A-Za-z0-9_]\.(md|txt|csv|log)$/) return 0
       for (i = 1; i <= nt; i++) {
-        if (substr(t, 1, length(tmp[i])) == tmp[i]) return relok(substr(t, length(tmp[i]) + 1))
+        if (substr(t, 1, length(tmp[i])) == tmp[i]) return (relok(substr(t, length(tmp[i]) + 1)) && intmp(resc))
       }
-      return (rel && relok(t))
+      return (rel && relok(t) && inrepo(resc))
     }
     BEGIN {
       home = ENVIRON["MGS_HOME"]; rel = (ENVIRON["MGS_REL"] == "1")
-      nt = split("/tmp/ /private/tmp/ /var/folders/", tmp, " ")
+      root = ENVIRON["MGS_ROOT"]; resa = ENVIRON["MGS_RA"]; resc = ENVIRON["MGS_RC"]
+      alink = (ENVIRON["MGS_ALINK"] == "1")
+      nt = split("/tmp/ /private/tmp/ /var/folders/ /private/var/folders/", tmp, " ")
       m = split(ENVIRON["MGS_LIST"], ent, ":")
       for (i = 1; i <= m; i++) {
         e = expand(ent[i])
@@ -161,10 +262,11 @@ strip_heredoc_bodies() {
       W = "[A-Za-z_][A-Za-z0-9_]*"
       P = "[A-Za-z0-9_@%+,:./-]+"
       PA = "[A-Za-z0-9_@%+,:./~-]+"
-      ra = "^python3? " PA "\\.py( " T ")* <<(" sqc W sqc "|\"" W "\")$"
-      rb = "^(git commit|gh)( " T ")* (-m|--body) \"\\$\\(cat <<" sqc W sqc "$"
-      rc = "^cat >>? " P " <<" sqc W sqc "$"
-      rend = "^\\)\"( " T ")*$"
+      hq = " <<(" sqc W sqc "|\"" W "\")$"
+      ra = "^python3? " PA "\\.py( " T ")*" hq
+      rb = "^git commit( " T ")* -F -( " T ")*" hq
+      rg = "^gh (pr|issue) (create|edit)( " T ")* (--body-file|-F) -( " T ")*" hq
+      rcat = "^cat >>? " P " <<" sqc W sqc "$"
       rq = "<<[\"" sqc "]?" W "[\"" sqc "]?$"
       qs = "[\"" sqc "]"
     }
@@ -175,25 +277,22 @@ strip_heredoc_bodies() {
       ok = 0
       if (n >= 2) {
         h = L[1]
-        isa = (h ~ ra); isb = (h ~ rb); isc = (h ~ rc)
+        isa = (h ~ ra); isb = (h ~ rb || h ~ rg); isc = (h ~ rcat)
         if (isa) { split(h, hp, " "); if (!astok(hp[2])) isa = 0 }
         if (isc) { split(h, hp, " "); if (!ctok(hp[3])) isc = 0 }
         if (isa || isb || isc) {
           match(h, rq)
           w = substr(h, RSTART + 2); gsub(qs, "", w)
-          last = isb ? n - 1 : n
-          if (!isb || L[n] ~ rend) {
-            k = 2; bad = 0
-            while (k <= n && L[k] != w) {
-              if (substr(L[k], 1, length(w)) == w) bad = 1
-              k++
-            }
-            if (k == last && last >= 2 && !bad) ok = 1
+          k = 2; bad = 0
+          while (k <= n && L[k] != w) {
+            if (substr(L[k], 1, length(w)) == w) bad = 1
+            k++
           }
+          if (k == n && n >= 2 && !bad) ok = 1
         }
       }
       for (k = 1; k <= NR; k++) {
-        if (!ok || k == 1 || (isb && k >= n)) print L[k]
+        if (!ok || k == 1) print L[k]
       }
     }
   '
@@ -224,7 +323,7 @@ fi
 
 deny() {
   cat <<'JSON'
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Don't hand-search the memory store — it misses semantic matches, returns no ranking, and hides superseded/resolved chain status (a settled matter reads as still open). Recall via the CLI instead:\n  npx tsx src/cli.ts recall \"<question form>\" \"<keyword form>\" \"<entity form>\" [--person X] [--type Y] [--since DATE] [--format json]\n  npx tsx src/cli.ts person <slug>   |   npx tsx src/cli.ts list [filters]\nAdd --complete when the answer must be exhaustive. Then read only the specific files that result cites, and follow any \"superseded by\" pointer before answering."}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Don't hand-search the memory store — it misses semantic matches, returns no ranking, and hides superseded/resolved chain status (a settled matter reads as still open). Recall via the CLI instead:\n  npx tsx src/cli.ts recall \"<question form>\" \"<keyword form>\" \"<entity form>\" [--person X] [--type Y] [--since DATE] [--format json]\n  npx tsx src/cli.ts person <slug>   |   npx tsx src/cli.ts list [filters]\nAdd --complete when the answer must be exhaustive. Then read only the specific files that result cites, and follow any \"superseded by\" pointer before answering.\n(A commit or PR message that only MENTIONS a store: pass it on stdin with git commit -F - <<'EOF' ... EOF or gh pr create --body-file - <<'EOF' ... EOF; the -m \"$(cat <<EOF ...)\" form is always matched whole.)"}}
 JSON
   exit 0
 }
