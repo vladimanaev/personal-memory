@@ -96,7 +96,8 @@ JSON
 # (~/.zshenv, .git/hooks/*) out of the whitelist. The path is also RESOLVED (symlinks
 # followed, see mgs_resolve) and the resolved path must pass the same checks, so a
 # symlink inside the repo cannot point outside it, into a hidden or vendored
-# directory, or into a store.
+# directory, or into a store. A C target that already exists with more than one hard
+# link is refused too (same inode as some other file).
 #   - A repo-relative A script or C target counts only when the payload cwd IS the
 #     repo top level (hd_root, else the repo holding this hook): `python3 code.py`
 #     run from another directory is some other file. No cwd in the payload, no strip.
@@ -175,6 +176,13 @@ strip_heredoc_bodies() {
         *)
           if [ "$t1" = cat ]; then
             rc="$(mgs_resolve "$e" "$cwdc")"
+            # A hard link looks like a harmless path but is the same inode as some
+            # other file (`ln ~/.zshenv notes.md`): an existing regular file with
+            # more than one link is not a plain data file. (find -links is POSIX;
+            # stat flags differ between BSD and GNU.)
+            if [ -n "$rc" ] && [ -f "$rc" ] && [ -n "$(find "$rc" -type f -links +1 -print 2>/dev/null)" ]; then
+              rc=""
+            fi
           else
             ra="$(mgs_resolve "$e" "$cwdc")"
             [ -L "$e" ] && alink=1

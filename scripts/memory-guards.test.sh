@@ -674,6 +674,12 @@ ln -s "$sl/outside/out.md" "$sl/tmpd/in-tmp.md"
 ln -s /usr/local/share/guard-fixture-missing/x.md "$sl/tmpd/out-of-tmp.md"
 ln -s tool.py "$sl/outside/tool-link.py"
 : > "$sl/tmpd/real.md"
+# Hard links: a harmless-looking name that is the same inode as another file.
+: > "$sl/outside/shared.md"
+ln "$sl/outside/shared.md" "$sl/repo/hardlinked.md"
+ln "$sl/outside/shared.md" "$sl/tmpd/hardlinked-tmp.md"
+: > "$sl/repo/single.md"
+ln -s hardlinked.md "$sl/repo/to-hardlinked.md"
 sl_body="${nl}cat memory/x.md${nl}EOF"
 # sl_case <deny|allow> <command> [NAME=value]
 sl_case() {
@@ -708,6 +714,15 @@ sl_case deny  "cat > dangling.md <<'EOF'${sl_body}"
 sl_case deny  "cat > danglingdir/x.md <<'EOF'${sl_body}"
 sl_case deny  "cat > tohidden.md <<'EOF'${sl_body}"
 sl_case deny  "cat > tostore.md <<'EOF'${sl_body}"
+# Shape C, hard links: more than one link to the inode is refused; one link, or a file
+# not created yet, still passes; a symlink to a hard-linked file is refused too.
+sl_case allow "cat > single.md <<'EOF'${sl_body}"
+sl_case allow "cat >> single.md <<'EOF'${sl_body}"
+sl_case allow "cat >> not-yet.md <<'EOF'${sl_body}"
+sl_case deny  "cat > hardlinked.md <<'EOF'${sl_body}"
+sl_case deny  "cat >> hardlinked.md <<'EOF'${sl_body}"
+sl_case deny  "cat >> to-hardlinked.md <<'EOF'${sl_body}"
+sl_case deny  "cat >> $sl/tmpd/hardlinked-tmp.md <<'EOF'${sl_body}"
 # Shape C under a temp dir: the link must stay under a temp dir.
 sl_case allow "cat > $sl/tmpd/real.md <<'EOF'${sl_body}"
 sl_case allow "cat > $sl/tmpd/in-tmp.md <<'EOF'${sl_body}"
