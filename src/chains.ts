@@ -32,11 +32,14 @@ export interface ChainAnnotation {
   /** The most current member of the whole chain, by max(date, updated). */
   latest: { id: string; type: MemoryType; date: string };
   /**
-   * For open types only: the entry that settles this matter — the nearest
-   * transitive descendant of type `decision`, else the latest descendant.
+   * For open types only: the entry that settles this matter — among the
+   * direct followers that supersede it, the `decision`, else the newest.
    */
   resolvedBy?: string;
-  /** Only on `pending-decision` / `todo`: resolved iff any descendant exists. */
+  /**
+   * Only on `pending-decision` / `todo`: resolved iff a direct follower
+   * supersedes it (see `relationOf`); extending followers leave it open.
+   */
   status?: "open" | "resolved";
   /** `follows` ids that no longer exist (e.g. after `remove`). */
   dangling?: string[];
@@ -249,13 +252,16 @@ export function buildChainIndex(entries: ChainSource[]): Map<string, ChainAnnota
     if (danglingIds) annotation.dangling = danglingIds;
 
     if (OPEN_TYPES.has(e.type)) {
-      const desc = descendants(id, next);
-      if (desc.length === 0) {
+      // Only a direct superseding follower settles an open item; a meeting,
+      // summary or pending item after it (and anything reached through one)
+      // merely extends it.
+      const closers = supersedingNext.get(id) ?? [];
+      if (closers.length === 0) {
         annotation.status = "open";
       } else {
         annotation.status = "resolved";
         annotation.resolvedBy =
-          desc.find((d) => byId.get(d)!.type === "decision") ?? desc.reduce(newer);
+          closers.find((d) => byId.get(d)!.type === "decision") ?? closers.reduce(newer);
       }
     }
 

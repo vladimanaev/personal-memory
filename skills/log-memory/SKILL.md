@@ -128,8 +128,9 @@ the latest state instead of a stale one:
     needs the user's confirmation (or your own read of the cited file when the
     user is driving the capture).
   - **A partial step** (one of two approvals) is a `note` that `--follows` the
-    item *and* a new `todo` for the rest — any follower marks the item
-    resolved, so never link an outcome that doesn't settle it.
+    item *and* a new `todo` for the rest — a note, decision or todo that
+    follows it directly marks the item resolved, so never link an outcome
+    that doesn't settle it.
   - **Anchor the outcome on its own message**, not the thread root the todo
     already uses (`slack:C1:<thread_ts>:<reply_ts>`, or the DM reply's
     `slack:D0123:<reply_ts>`): reusing the todo's anchor would update the todo

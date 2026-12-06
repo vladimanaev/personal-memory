@@ -250,7 +250,7 @@ test("due dates: set at capture or later, shown and filtered by open, rejected o
     const empty = run(root, ["add", "--update", permit, "--title", "Renew the parking permit", "--body", "Renew it.", "--due", ""]);
     assert.notEqual(empty.status, 0);
     assert.match(empty.stderr, /memory due <id> none/);
-    cli(root, ["add", "--type", "event", "--title", "Renewed the parking permit", "--people", "ana-levi",
+    cli(root, ["add", "--type", "note", "--title", "Renewed the parking permit", "--people", "ana-levi",
       "--date", "2026-01-10", "--follows", permit, "--body", "Done.", "--force-new"]);
     assert.ok(!open(root, []).items.some((r) => r.id === permit));
     cli(root, ["add", "--update", permit, "--type", "event", "--title", "Renew the parking permit (done)", "--body", "Renewed."]);

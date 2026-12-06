@@ -131,7 +131,9 @@ Run with `npx tsx src/cli.ts <cmd>` (Node ≥ 20 — `nvm use 20`).
   (`relations`, `superseded`, `current`, `latest`, `status: open|resolved`,
   `resolvedBy`). A follower **supersedes** its predecessor when it is the same
   type or closes an open item (decision/todo/note after a
-  pending-decision/todo); anything else **extends** it. Stale members print
+  pending-decision/todo); anything else **extends** it. An open item is
+  `resolved` only by a direct superseding follower — never through an
+  extending one (a meeting, summary or pending item). Stale members print
   `⤷ superseded by: <id>` (and rank lower, never hidden); still-current
   members with later developments print `↳ extended by: <id>`. `list`/`person` mark open items
   `[open]` / `[resolved → <id>]`. Settle an open matter with a **new** linked
