@@ -70,13 +70,22 @@ test("multi-parent: one decision resolves two pending items", () => {
   assert.deepEqual(idx.get("2026-02-01-d")!.prev.sort(), ["2026-01-01-p1", "2026-01-02-p2"]);
 });
 
-test("resolvedBy prefers nearest decision descendant over nearer non-decision", () => {
+test("resolvedBy is the direct closer, not a later entry that only follows the closer", () => {
   const idx = buildChainIndex([
     entry({ id: "2026-01-01-pending", date: "2026-01-01", type: "pending-decision" }),
     entry({ id: "2026-02-01-note", date: "2026-02-01", type: "note", follows: ["2026-01-01-pending"] }),
     entry({ id: "2026-03-01-decision", date: "2026-03-01", type: "decision", follows: ["2026-02-01-note"] }),
   ]);
-  assert.equal(idx.get("2026-01-01-pending")!.resolvedBy, "2026-03-01-decision");
+  assert.equal(idx.get("2026-01-01-pending")!.resolvedBy, "2026-02-01-note");
+});
+
+test("resolvedBy prefers a direct decision over a newer direct note", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-pending", date: "2026-01-01", type: "pending-decision" }),
+    entry({ id: "2026-02-01-decision", date: "2026-02-01", type: "decision", follows: ["2026-01-01-pending"] }),
+    entry({ id: "2026-03-01-note", date: "2026-03-01", type: "note", follows: ["2026-01-01-pending"] }),
+  ]);
+  assert.equal(idx.get("2026-01-01-pending")!.resolvedBy, "2026-02-01-decision");
 });
 
 test("open item followed only by notes: resolved by latest descendant", () => {
@@ -138,13 +147,136 @@ test("cross-year chain links normally", () => {
   assert.equal(idx.get("2025-12-20-pending")!.resolvedBy, "2026-01-05-decision");
 });
 
-test("summary in a chain never gets a status", () => {
+test("summary in a chain never gets a status, and does not settle what it follows", () => {
   const idx = buildChainIndex([
     entry({ id: "2026-01-01-pending", date: "2026-01-01", type: "pending-decision" }),
     entry({ id: "2026-02-01-summary", date: "2026-02-01", type: "summary", follows: ["2026-01-01-pending"] }),
   ]);
   assert.equal(idx.get("2026-02-01-summary")!.status, undefined);
+  assert.equal(idx.get("2026-01-01-pending")!.status, "open");
+  assert.equal(idx.get("2026-01-01-pending")!.resolvedBy, undefined);
+});
+
+// --- status: only a direct superseding follower settles an open item ---------
+
+test("todo followed only by a meeting stays open", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
+    entry({ id: "2026-02-01-meeting", date: "2026-02-01", type: "meeting", follows: ["2026-01-01-todo"] }),
+  ]);
+  const todo = idx.get("2026-01-01-todo")!;
+  assert.equal(todo.status, "open");
+  assert.equal(todo.resolvedBy, undefined);
+  assert.equal(todo.superseded, false);
+});
+
+test("todo followed only by a pending decision stays open", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
+    entry({ id: "2026-02-01-pending", date: "2026-02-01", type: "pending-decision", follows: ["2026-01-01-todo"] }),
+  ]);
+  assert.equal(idx.get("2026-01-01-todo")!.status, "open");
+  assert.equal(idx.get("2026-02-01-pending")!.status, "open");
+});
+
+test("a decision reached only through a meeting does not settle the todo", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
+    entry({ id: "2026-02-01-meeting", date: "2026-02-01", type: "meeting", follows: ["2026-01-01-todo"] }),
+    entry({ id: "2026-02-01-decision", date: "2026-02-01", type: "decision", follows: ["2026-02-01-meeting"] }),
+  ]);
+  assert.equal(idx.get("2026-01-01-todo")!.status, "open");
+  assert.equal(idx.get("2026-01-01-todo")!.resolvedBy, undefined);
+});
+
+test("a meeting that closes one of two sibling todos resolves only that one", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-todo-a", date: "2026-01-01", type: "todo" }),
+    entry({ id: "2026-01-01-todo-b", date: "2026-01-01", type: "todo" }),
+    entry({
+      id: "2026-02-01-meeting",
+      date: "2026-02-01",
+      type: "meeting",
+      follows: ["2026-01-01-todo-a", "2026-01-01-todo-b"],
+    }),
+    entry({
+      id: "2026-02-01-done-a",
+      date: "2026-02-01",
+      type: "note",
+      follows: ["2026-02-01-meeting", "2026-01-01-todo-a"],
+    }),
+  ]);
+  const a = idx.get("2026-01-01-todo-a")!;
+  assert.equal(a.status, "resolved");
+  assert.equal(a.resolvedBy, "2026-02-01-done-a");
+  const b = idx.get("2026-01-01-todo-b")!;
+  assert.equal(b.status, "open");
+  assert.equal(b.resolvedBy, undefined);
+});
+
+test("a todo following a todo supersedes and resolves it", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
+    entry({ id: "2026-02-01-todo", date: "2026-02-01", type: "todo", follows: ["2026-01-01-todo"] }),
+  ]);
+  const old = idx.get("2026-01-01-todo")!;
+  assert.equal(old.superseded, true);
+  assert.equal(old.status, "resolved");
+  assert.equal(old.resolvedBy, "2026-02-01-todo");
+  assert.equal(idx.get("2026-02-01-todo")!.status, "open");
+});
+
+test("a decision directly following a todo resolves it", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
+    entry({ id: "2026-02-01-decision", date: "2026-02-01", type: "decision", follows: ["2026-01-01-todo"] }),
+  ]);
+  assert.equal(idx.get("2026-01-01-todo")!.status, "resolved");
+  assert.equal(idx.get("2026-01-01-todo")!.resolvedBy, "2026-02-01-decision");
+});
+
+test("an event directly following a todo resolves it", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
+    entry({ id: "2026-02-01-event", date: "2026-02-01", type: "event", follows: ["2026-01-01-todo"] }),
+  ]);
+  const todo = idx.get("2026-01-01-todo")!;
+  assert.equal(todo.superseded, true);
+  assert.equal(todo.status, "resolved");
+  assert.equal(todo.resolvedBy, "2026-02-01-event");
+});
+
+test("an achievement directly following a pending decision resolves it", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-pending", date: "2026-01-01", type: "pending-decision" }),
+    entry({ id: "2026-02-01-win", date: "2026-02-01", type: "achievement", follows: ["2026-01-01-pending"] }),
+  ]);
   assert.equal(idx.get("2026-01-01-pending")!.status, "resolved");
+  assert.equal(idx.get("2026-01-01-pending")!.resolvedBy, "2026-02-01-win");
+});
+
+test("an event reached only through a meeting does not settle the todo", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
+    entry({ id: "2026-02-01-meeting", date: "2026-02-01", type: "meeting", follows: ["2026-01-01-todo"] }),
+    entry({ id: "2026-02-01-event", date: "2026-02-01", type: "event", follows: ["2026-02-01-meeting"] }),
+  ]);
+  assert.equal(idx.get("2026-01-01-todo")!.status, "open");
+  assert.equal(idx.get("2026-01-01-todo")!.resolvedBy, undefined);
+});
+
+// Documented current behaviour, not a settled rule: a pending decision raised
+// from a todo extends it, so the decision that settles the pending item does
+// not reach the todo. Whether it should is an open question on the PR.
+test("documented current behaviour: todo → pending-decision → decision leaves the todo open", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
+    entry({ id: "2026-02-01-pending", date: "2026-02-01", type: "pending-decision", follows: ["2026-01-01-todo"] }),
+    entry({ id: "2026-03-01-decision", date: "2026-03-01", type: "decision", follows: ["2026-02-01-pending"] }),
+  ]);
+  assert.equal(idx.get("2026-02-01-pending")!.status, "resolved");
+  assert.equal(idx.get("2026-01-01-todo")!.status, "open");
+  assert.equal(idx.get("2026-01-01-todo")!.resolvedBy, undefined);
 });
 
 test("entryStatus: unlinked pending-decision is open; notes have no status", () => {

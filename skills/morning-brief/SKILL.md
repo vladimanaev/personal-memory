@@ -124,8 +124,8 @@ are the same matter (same feature/person/task worded differently, e.g. an
 also sits in an override source like a task list). Show the group ONCE (the
 most specific wording) with a `(dup: <other id/date>)` marker, and offer
 "merge N" → settle the extras with one `add --follows <extra ids>` note
-(list ONLY the extra ids — any follower resolves an open item; name the kept
-id in `--body`).
+(list ONLY the extra ids — a note following an open item resolves it; name
+the kept id in `--body`).
 
 **Cross-check before placing any open item or reminder in NEEDS YOU / OPEN
 LOOPS:** look for evidence in the override sources (including their *closed*
