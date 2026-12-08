@@ -22,6 +22,7 @@ import { enqueueRules, readRules, writeRules, type GraphRule } from "./graph-rul
 import { getMaintenanceSnapshot, launchMaintenanceRun, startMaintenanceScheduler } from "./scheduled-maintenance.js";
 import { applyChainLink, dismissSlugSuggestion, mergeSlugs, type SlugKind } from "./graph-maintenance.js";
 import { buildChainIndex } from "./chains.js";
+import { unknownFrontmatter } from "./schema.js";
 
 const UI_DIR = fileURLToPath(new URL("./ui/", import.meta.url));
 
@@ -121,7 +122,11 @@ async function apiData(res: ServerResponse): Promise<void> {
     const paths = Object.fromEntries(
       Object.entries(e.paths).map(([g, p]) => [g, relative(ROOT, p)]),
     );
-    return { ...e, path: relative(ROOT, e.path), paths, ...(chain ? { chain } : {}) };
+    // Keys this version does not know stay on disk, not in the UI's payload,
+    // where one could pass for a field the UI derives (`chain`, `ghost`).
+    const extra = unknownFrontmatter(e);
+    const known = Object.fromEntries(Object.entries(e).filter(([k]) => !(k in extra)));
+    return { ...known, path: relative(ROOT, e.path), paths, ...(chain ? { chain } : {}) };
   });
   sendJson(res, 200, { generatedAt: new Date().toISOString(), index, entries: payload });
 }

@@ -2,7 +2,8 @@
 import { parseArgs } from "node:util";
 import { dirname, relative } from "node:path";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { FrontmatterSchema, type Frontmatter } from "./schema.js";
+import matter from "gray-matter";
+import { FrontmatterSchema, unknownFrontmatter, type Frontmatter } from "./schema.js";
 import {
   makeId,
   writeEntry,
@@ -324,6 +325,7 @@ async function cmdAdd(argv: string[]) {
   const fm: Frontmatter = FrontmatterSchema.parse(
     target
       ? {
+          ...unknownFrontmatter(target), // keys this version does not know survive the refresh
           id: target.id,
           date: target.date, // immutable: first-seen / event date
           type: (values.type as string) || target.type,
@@ -1376,7 +1378,7 @@ async function cmdDigest(argv: string[]) {
     `decisions, and what to watch next across the sources above._`,
   ].join("\n");
 
-  const fm = FrontmatterSchema.parse({
+  const fresh = FrontmatterSchema.parse({
     id,
     date: today(),
     type: "summary",
@@ -1386,6 +1388,9 @@ async function cmdDigest(argv: string[]) {
     tags: tag ? [tag] : [...new Set(raw.flatMap((e) => e.tags))],
     sources: raw.map((e) => e.id),
   });
+  // A re-run regenerates the summary in place; keys this version does not know survive it.
+  const prior = await readFile(entryPath(fresh, digestGraph), "utf8").catch(() => "");
+  const fm = prior ? FrontmatterSchema.parse({ ...unknownFrontmatter(matter(prior).data), ...fresh }) : fresh;
 
   if (digestGraph !== DEFAULT_GRAPH) await ensureStore(digestGraph);
   const path = await writeEntry(fm, body, digestGraph);

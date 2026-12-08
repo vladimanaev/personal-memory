@@ -35,7 +35,7 @@ const slug = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]*$/, "must be a lower-kebab slug");
 
-export const FrontmatterSchema = z
+const KnownFrontmatterSchema = z
   .object({
     id: slug.describe("stable, date-prefixed slug, e.g. 2026-06-28-acme-kickoff"),
     date: isoDate,
@@ -99,10 +99,44 @@ export const FrontmatterSchema = z
         return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === s;
       }, "due must be a real calendar date")
       .optional(),
-  })
-  .strict();
+  });
 
-export type Frontmatter = z.infer<typeof FrontmatterSchema>;
+/**
+ * Names a loaded entry derives from where and how it is stored (`MemoryEntry`,
+ * `FileEntry`). A frontmatter key by one of these names would shadow the
+ * derived value, so it is refused rather than kept.
+ */
+const reserved = z.undefined({
+  errorMap: () => ({ message: "reserved: derived from where the entry is stored, never a frontmatter key" }),
+});
+
+/**
+ * Known keys are validated as strictly as ever; a key this version does not
+ * know is kept as read and written back by every rewrite, so a field added by
+ * a newer version survives an older one.
+ */
+export const FrontmatterSchema = KnownFrontmatterSchema.extend({
+  body: reserved,
+  path: reserved,
+  paths: reserved,
+  graphs: reserved,
+  graph: reserved,
+  hash: reserved,
+  variants: reserved,
+}).passthrough();
+
+export type Frontmatter = z.infer<typeof KnownFrontmatterSchema>;
+
+/**
+ * The frontmatter keys of `data` (raw frontmatter or a loaded entry) that this
+ * version does not know, as read. Writers that rebuild frontmatter from known
+ * fields carry these over unchanged.
+ */
+export function unknownFrontmatter(data: object): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data)) if (!(k in FrontmatterSchema.shape)) out[k] = v;
+  return out;
+}
 
 /**
  * Connector file frontmatter — `connectors/<name>.md`. Each connected source
