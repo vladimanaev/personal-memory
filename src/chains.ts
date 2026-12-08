@@ -51,7 +51,6 @@ export const OPEN_TYPES: ReadonlySet<MemoryType> = new Set(["pending-decision", 
 /** Types whose follower settles an open item (`pending-decision` / `todo`). */
 const CLOSING_TYPES: ReadonlySet<MemoryType> = new Set([
   "decision",
-  "pending-decision",
   "todo",
   "note",
   "event",
@@ -61,9 +60,8 @@ const CLOSING_TYPES: ReadonlySet<MemoryType> = new Set([
 /**
  * A follower SUPERSEDES its predecessor when it is the same type (a newer
  * decision replaces a decision, a newer note a note) or when it closes an
- * open type (a decision/pending-decision/todo/note/event/achievement after a
- * pending-decision or todo; a pending decision raised from a todo carries it
- * over). Anything else — a meeting after a decision, a pending item raised
+ * open type (a decision/todo/note/event/achievement after a pending-decision
+ * or todo). Anything else — a meeting after a decision, a pending item raised
  * from a note — EXTENDS: the earlier entry is still the state, developments
  * were added.
  */
@@ -261,9 +259,9 @@ export function buildChainIndex(entries: ChainSource[]): Map<string, ChainAnnota
     if (danglingIds) annotation.dangling = danglingIds;
 
     if (OPEN_TYPES.has(e.type)) {
-      // Only a direct superseding follower settles an open item; a meeting
-      // or summary after it (and anything reached through one) merely
-      // extends it.
+      // Only a direct superseding follower settles an open item; a meeting,
+      // summary or pending item after it (and anything reached through one)
+      // merely extends it.
       const closers = supersedingNext.get(id) ?? [];
       if (closers.length === 0) {
         annotation.status = "open";
