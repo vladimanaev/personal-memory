@@ -114,14 +114,16 @@ and work through it there or on the Manage Graphs screen.
 ## Open items resolve only from a direct closer
 
 An open `todo` or `pending-decision` is now resolved only by an entry that
-follows it directly and closes it: a decision, note, todo, event or
-achievement. A meeting, summary or pending item after it no longer settles it,
-and neither does anything reached only through one of those.
+follows it directly and closes it: a decision, pending decision, note, todo,
+event or achievement. A pending decision raised from a todo carries the todo
+over: the todo resolves and the pending decision stays open until its own
+decision. A meeting or summary after it no longer settles it, and neither does
+anything reached only through one of those.
 
 Nothing is rewritten. What changes is what reads as open:
 
-- An item that was resolved only through a meeting, a summary or a pending
-  follower shows as `[open]` again after upgrading, and reappears in
+- An item that was resolved only through a meeting or a summary shows as
+  `[open]` again after upgrading, and reappears in
   `memory open`.
 - Close one with a new linked entry, as always:
   `memory add --type note --follows <id>` (or a `decision` for a pending

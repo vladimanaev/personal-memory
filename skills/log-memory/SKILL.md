@@ -128,8 +128,8 @@ the latest state instead of a stale one:
     needs the user's confirmation (or your own read of the cited file when the
     user is driving the capture).
   - **A partial step** (one of two approvals) is a `note` that `--follows` the
-    item *and* a new `todo` for the rest — a note, decision, todo, event or
-    achievement that follows it directly marks the item resolved, so never
+    item *and* a new `todo` for the rest — a note, decision, pending decision,
+    todo, event or achievement that follows it directly marks the item resolved, so never
     link an outcome that doesn't settle it.
   - **Anchor the outcome on its own message**, not the thread root the todo
     already uses (`slack:C1:<thread_ts>:<reply_ts>`, or the DM reply's
@@ -148,7 +148,7 @@ the latest state instead of a stale one:
   everything else at read time: an unresolved `pending-decision`/`todo` shows as
   `[open]`, a chained one as `[resolved → <id>]`, and recall annotates stale
   chain members with `⤷ superseded by: <id>` (same-type successor, or a
-  decision/todo/note/event/achievement closing an open item) and
+  decision/pending-decision/todo/note/event/achievement closing an open item) and
   still-current ones with `↳ extended by: <id>` (e.g. a meeting after a
   decision).
 - Don't confuse this with `--update`: same evolving *source thread* → update in

@@ -106,8 +106,9 @@ decision). When a hit belongs to a chain, recall annotates it:
 
 - `⤷ superseded by: <id> (<type> · <date>)` — a later entry REPLACED this
   one's state: the same type again (a newer decision after a decision), or a
-  decision/todo/note/event/achievement that closed an open
-  `pending-decision`/`todo`. **Read that entry before answering** and present
+  decision/pending-decision/todo/note/event/achievement that closed an open
+  `pending-decision`/`todo` (a pending decision raised from a todo carries it
+  over). **Read that entry before answering** and present
   IT as the current state (cite both). Superseded members are ranked lower,
   never hidden — do not "correct" the order by hand.
 - `↳ extended by: <id> (<type> · <date>)` — later developments were ADDED

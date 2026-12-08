@@ -170,13 +170,15 @@ test("todo followed only by a meeting stays open", () => {
   assert.equal(todo.superseded, false);
 });
 
-test("todo followed only by a pending decision stays open", () => {
+test("a pending decision raised from a todo carries it over: the todo resolves, the pending item stays open", () => {
   const idx = buildChainIndex([
     entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
     entry({ id: "2026-02-01-pending", date: "2026-02-01", type: "pending-decision", follows: ["2026-01-01-todo"] }),
   ]);
-  assert.equal(idx.get("2026-01-01-todo")!.status, "open");
+  assert.equal(idx.get("2026-01-01-todo")!.status, "resolved");
+  assert.equal(idx.get("2026-01-01-todo")!.resolvedBy, "2026-02-01-pending");
   assert.equal(idx.get("2026-02-01-pending")!.status, "open");
+  assert.equal(idx.get("2026-02-01-pending")!.resolvedBy, undefined);
 });
 
 test("a decision reached only through a meeting does not settle the todo", () => {
@@ -265,18 +267,17 @@ test("an event reached only through a meeting does not settle the todo", () => {
   assert.equal(idx.get("2026-01-01-todo")!.resolvedBy, undefined);
 });
 
-// Documented current behaviour, not a settled rule: a pending decision raised
-// from a todo extends it, so the decision that settles the pending item does
-// not reach the todo. Whether it should is an open question on the PR.
-test("documented current behaviour: todo → pending-decision → decision leaves the todo open", () => {
+test("todo → pending-decision → decision: the pending item closes the todo, the decision closes the pending item", () => {
   const idx = buildChainIndex([
     entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
     entry({ id: "2026-02-01-pending", date: "2026-02-01", type: "pending-decision", follows: ["2026-01-01-todo"] }),
     entry({ id: "2026-03-01-decision", date: "2026-03-01", type: "decision", follows: ["2026-02-01-pending"] }),
   ]);
+  assert.equal(idx.get("2026-01-01-todo")!.status, "resolved");
+  assert.equal(idx.get("2026-01-01-todo")!.resolvedBy, "2026-02-01-pending");
+  assert.equal(idx.get("2026-01-01-todo")!.current.id, "2026-03-01-decision");
   assert.equal(idx.get("2026-02-01-pending")!.status, "resolved");
-  assert.equal(idx.get("2026-01-01-todo")!.status, "open");
-  assert.equal(idx.get("2026-01-01-todo")!.resolvedBy, undefined);
+  assert.equal(idx.get("2026-02-01-pending")!.resolvedBy, "2026-03-01-decision");
 });
 
 test("entryStatus: unlinked pending-decision is open; notes have no status", () => {
@@ -357,6 +358,7 @@ test("relationOf: same type supersedes; closing an open type supersedes; anythin
   assert.equal(relationOf("pending-decision", "decision"), "supersedes");
   assert.equal(relationOf("todo", "note"), "supersedes");
   assert.equal(relationOf("todo", "todo"), "supersedes");
+  assert.equal(relationOf("todo", "pending-decision"), "supersedes");
   assert.equal(relationOf("decision", "decision"), "supersedes");
   assert.equal(relationOf("note", "note"), "supersedes");
   assert.equal(relationOf("decision", "meeting"), "extends");
