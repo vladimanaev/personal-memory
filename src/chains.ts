@@ -49,14 +49,21 @@ export interface ChainAnnotation {
 export const OPEN_TYPES: ReadonlySet<MemoryType> = new Set(["pending-decision", "todo"]);
 
 /** Types whose follower settles an open item (`pending-decision` / `todo`). */
-const CLOSING_TYPES: ReadonlySet<MemoryType> = new Set(["decision", "todo", "note"]);
+const CLOSING_TYPES: ReadonlySet<MemoryType> = new Set([
+  "decision",
+  "todo",
+  "note",
+  "event",
+  "achievement",
+]);
 
 /**
  * A follower SUPERSEDES its predecessor when it is the same type (a newer
  * decision replaces a decision, a newer note a note) or when it closes an
- * open type (a decision/todo/note after a pending-decision or todo). Anything
- * else — a meeting after a decision, a pending item raised from a note —
- * EXTENDS: the earlier entry is still the state, developments were added.
+ * open type (a decision/todo/note/event/achievement after a pending-decision
+ * or todo). Anything else — a meeting after a decision, a pending item raised
+ * from a note — EXTENDS: the earlier entry is still the state, developments
+ * were added.
  */
 export function relationOf(predecessor: MemoryType, follower: MemoryType): ChainRelation {
   if (follower === predecessor) return "supersedes";

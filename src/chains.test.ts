@@ -235,6 +235,50 @@ test("a decision directly following a todo resolves it", () => {
   assert.equal(idx.get("2026-01-01-todo")!.resolvedBy, "2026-02-01-decision");
 });
 
+test("an event directly following a todo resolves it", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
+    entry({ id: "2026-02-01-event", date: "2026-02-01", type: "event", follows: ["2026-01-01-todo"] }),
+  ]);
+  const todo = idx.get("2026-01-01-todo")!;
+  assert.equal(todo.superseded, true);
+  assert.equal(todo.status, "resolved");
+  assert.equal(todo.resolvedBy, "2026-02-01-event");
+});
+
+test("an achievement directly following a pending decision resolves it", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-pending", date: "2026-01-01", type: "pending-decision" }),
+    entry({ id: "2026-02-01-win", date: "2026-02-01", type: "achievement", follows: ["2026-01-01-pending"] }),
+  ]);
+  assert.equal(idx.get("2026-01-01-pending")!.status, "resolved");
+  assert.equal(idx.get("2026-01-01-pending")!.resolvedBy, "2026-02-01-win");
+});
+
+test("an event reached only through a meeting does not settle the todo", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
+    entry({ id: "2026-02-01-meeting", date: "2026-02-01", type: "meeting", follows: ["2026-01-01-todo"] }),
+    entry({ id: "2026-02-01-event", date: "2026-02-01", type: "event", follows: ["2026-02-01-meeting"] }),
+  ]);
+  assert.equal(idx.get("2026-01-01-todo")!.status, "open");
+  assert.equal(idx.get("2026-01-01-todo")!.resolvedBy, undefined);
+});
+
+// Documented current behaviour, not a settled rule: a pending decision raised
+// from a todo extends it, so the decision that settles the pending item does
+// not reach the todo. Whether it should is an open question on the PR.
+test("documented current behaviour: todo → pending-decision → decision leaves the todo open", () => {
+  const idx = buildChainIndex([
+    entry({ id: "2026-01-01-todo", date: "2026-01-01", type: "todo" }),
+    entry({ id: "2026-02-01-pending", date: "2026-02-01", type: "pending-decision", follows: ["2026-01-01-todo"] }),
+    entry({ id: "2026-03-01-decision", date: "2026-03-01", type: "decision", follows: ["2026-02-01-pending"] }),
+  ]);
+  assert.equal(idx.get("2026-02-01-pending")!.status, "resolved");
+  assert.equal(idx.get("2026-01-01-todo")!.status, "open");
+  assert.equal(idx.get("2026-01-01-todo")!.resolvedBy, undefined);
+});
+
 test("entryStatus: unlinked pending-decision is open; notes have no status", () => {
   const pending = entry({ id: "2026-03-01-lonely", date: "2026-03-01", type: "pending-decision" });
   const note = entry({ id: "2026-03-02-note", date: "2026-03-02", type: "note" });
