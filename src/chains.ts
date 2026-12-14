@@ -32,11 +32,14 @@ export interface ChainAnnotation {
   /** The most current member of the whole chain, by max(date, updated). */
   latest: { id: string; type: MemoryType; date: string };
   /**
-   * For open types only: the entry that settles this matter — the nearest
-   * transitive descendant of type `decision`, else the latest descendant.
+   * For open types only: the entry that settles this matter — among the
+   * direct followers that supersede it, the `decision`, else the newest.
    */
   resolvedBy?: string;
-  /** Only on `pending-decision` / `todo`: resolved iff any descendant exists. */
+  /**
+   * Only on `pending-decision` / `todo`: resolved iff a direct follower
+   * supersedes it (see `relationOf`); extending followers leave it open.
+   */
   status?: "open" | "resolved";
   /** `follows` ids that no longer exist (e.g. after `remove`). */
   dangling?: string[];
@@ -46,14 +49,21 @@ export interface ChainAnnotation {
 export const OPEN_TYPES: ReadonlySet<MemoryType> = new Set(["pending-decision", "todo"]);
 
 /** Types whose follower settles an open item (`pending-decision` / `todo`). */
-const CLOSING_TYPES: ReadonlySet<MemoryType> = new Set(["decision", "todo", "note"]);
+const CLOSING_TYPES: ReadonlySet<MemoryType> = new Set([
+  "decision",
+  "todo",
+  "note",
+  "event",
+  "achievement",
+]);
 
 /**
  * A follower SUPERSEDES its predecessor when it is the same type (a newer
  * decision replaces a decision, a newer note a note) or when it closes an
- * open type (a decision/todo/note after a pending-decision or todo). Anything
- * else — a meeting after a decision, a pending item raised from a note —
- * EXTENDS: the earlier entry is still the state, developments were added.
+ * open type (a decision/todo/note/event/achievement after a pending-decision
+ * or todo). Anything else — a meeting after a decision, a pending item raised
+ * from a note — EXTENDS: the earlier entry is still the state, developments
+ * were added.
  */
 export function relationOf(predecessor: MemoryType, follower: MemoryType): ChainRelation {
   if (follower === predecessor) return "supersedes";
@@ -249,13 +259,16 @@ export function buildChainIndex(entries: ChainSource[]): Map<string, ChainAnnota
     if (danglingIds) annotation.dangling = danglingIds;
 
     if (OPEN_TYPES.has(e.type)) {
-      const desc = descendants(id, next);
-      if (desc.length === 0) {
+      // Only a direct superseding follower settles an open item; a meeting,
+      // summary or pending item after it (and anything reached through one)
+      // merely extends it.
+      const closers = supersedingNext.get(id) ?? [];
+      if (closers.length === 0) {
         annotation.status = "open";
       } else {
         annotation.status = "resolved";
         annotation.resolvedBy =
-          desc.find((d) => byId.get(d)!.type === "decision") ?? desc.reduce(newer);
+          closers.find((d) => byId.get(d)!.type === "decision") ?? closers.reduce(newer);
       }
     }
 

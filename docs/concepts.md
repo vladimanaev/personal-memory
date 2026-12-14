@@ -139,6 +139,11 @@ read time, so there is nothing to keep in sync:
 - A successor of the same type supersedes; a decision closing an open item
   resolves it; a meeting after a decision merely *extends* it and the decision
   stays current.
+- A pending decision or todo is resolved only by a follower that supersedes it
+  directly (a decision, note, todo, event or achievement). A meeting, summary
+  or pending item after it — and anything that follows only those — leaves it
+  open. Its `resolvedBy` is that direct closer: in pending → note → decision
+  it reports the note.
 - `memory maintenance` reports **dangling links** — a `follows` pointing at an
   id that no longer exists — so a broken chain never goes unnoticed.
 - The UI shows each chained entry's full timeline in its detail panel, and the
