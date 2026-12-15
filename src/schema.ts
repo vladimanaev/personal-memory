@@ -35,7 +35,7 @@ const slug = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]*$/, "must be a lower-kebab slug");
 
-const KnownFrontmatterSchema = z
+const FrontmatterObject = z
   .object({
     id: slug.describe("stable, date-prefixed slug, e.g. 2026-06-28-acme-kickoff"),
     date: isoDate,
@@ -112,6 +112,9 @@ const KnownFrontmatterSchema = z
       .optional(),
   });
 
+/** The frontmatter fields one by one, for validating a single value (a tag, a title). */
+export const FrontmatterFields = FrontmatterObject.shape;
+
 /**
  * Names a loaded entry derives from where and how it is stored (`MemoryEntry`,
  * `FileEntry`). A frontmatter key by one of these names would shadow the
@@ -120,6 +123,15 @@ const KnownFrontmatterSchema = z
 const reserved = z.undefined({
   errorMap: () => ({ message: "reserved: derived from where the entry is stored, never a frontmatter key" }),
 });
+const RESERVED_KEYS = {
+  body: reserved,
+  path: reserved,
+  paths: reserved,
+  graphs: reserved,
+  graph: reserved,
+  hash: reserved,
+  variants: reserved,
+};
 
 /**
  * YAML types an unquoted date or timestamp as a JS `Date`; written back, it
@@ -149,26 +161,36 @@ function plainUnknown(v: unknown, top = true): unknown {
  * know is kept (dates as written, see `plainUnknown`) and written back by
  * every rewrite, so a field added by a newer version survives an older one.
  */
-export const FrontmatterSchema = KnownFrontmatterSchema.extend({
-  body: reserved,
-  path: reserved,
-  paths: reserved,
-  graphs: reserved,
-  graph: reserved,
-  hash: reserved,
-  variants: reserved,
-}).catchall(z.unknown().transform((v) => plainUnknown(v)));
+export const FrontmatterSchema = FrontmatterObject.extend(RESERVED_KEYS)
+  .catchall(z.unknown().transform((v) => plainUnknown(v)))
+  .superRefine((fm, ctx) => {
+    // One entry gives an earlier item one outcome: the same id in two of
+    // closes / drops / replaces would leave its status to field order.
+    const seen = new Map<string, string>();
+    for (const field of ["closes", "drops", "replaces"] as const) {
+      for (const id of fm[field] ?? []) {
+        const other = seen.get(id);
+        if (other && other !== field) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: `'${id}' is also in ${other}: one outcome per item` });
+        }
+        seen.set(id, field);
+      }
+    }
+  });
 
-export type Frontmatter = z.infer<typeof KnownFrontmatterSchema>;
+export type Frontmatter = z.infer<typeof FrontmatterObject>;
 
 /**
  * The frontmatter keys of `data` (raw frontmatter or a loaded entry) that this
- * version does not know, as read. Writers that rebuild frontmatter from known
- * fields carry these over unchanged.
+ * version does not know, as read: neither a field nor a reserved, derived
+ * name. Writers that rebuild frontmatter from known fields carry these over
+ * unchanged.
  */
 export function unknownFrontmatter(data: object): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(data)) if (!Object.hasOwn(FrontmatterSchema.shape, k)) out[k] = v;
+  for (const [k, v] of Object.entries(data)) {
+    if (!Object.hasOwn(FrontmatterFields, k) && !Object.hasOwn(RESERVED_KEYS, k)) out[k] = v;
+  }
   return out;
 }
 

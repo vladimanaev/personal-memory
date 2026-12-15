@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { relative, join } from "node:path";
 import matter from "gray-matter";
-import { DEFAULT_GRAPH, FrontmatterSchema, sortGraphs, type Frontmatter, type GraphId, type MemoryEntry } from "./schema.js";
+import { DEFAULT_GRAPH, FrontmatterFields, FrontmatterSchema, sortGraphs, type Frontmatter, type GraphId, type MemoryEntry } from "./schema.js";
 import { INDEX_DIR, ROOT, writeEntryAll } from "./ingest.js";
 import { storeFor, validateContainment } from "./graphs.js";
 import { chainSourceOf, type CatalogEntryMeta } from "./catalog.js";
@@ -689,7 +689,7 @@ export async function applyTagEdit(opts: {
   const remove = [...new Set(opts.remove ?? [])];
   const both = add.filter((t) => remove.includes(t));
   if (both.length) throw new Error(`tag in both --add and --remove: ${both.join(", ")}`);
-  for (const t of [...add, ...remove]) FrontmatterSchema.shape.tags.parse([t]);
+  for (const t of [...add, ...remove]) FrontmatterFields.tags.parse([t]);
 
   const catalog = await openCatalogForWrite();
   const entry = await requireEntry(catalog, opts.id);
@@ -772,7 +772,7 @@ export async function applyRetitle(opts: { id: string; title: string; dryRun?: b
   if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(title) || /[\u200B\uFEFF\u202A-\u202E\u2066-\u2069]/.test(opts.title)) {
     throw new Error("title must be a single line without control or invisible formatting characters");
   }
-  FrontmatterSchema.shape.title.parse(title);
+  FrontmatterFields.title.parse(title);
 
   const catalog = await openCatalogForWrite();
   const entry = await requireEntry(catalog, opts.id);

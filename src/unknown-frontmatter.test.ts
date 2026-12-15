@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import matter from "gray-matter";
 import { z } from "zod";
-import { FrontmatterSchema, unknownFrontmatter } from "./schema.js";
+import { FrontmatterFields, FrontmatterSchema, unknownFrontmatter } from "./schema.js";
 import { REPO, STORE_MOD, md, runInStore } from "./test-store.js";
 
 const ENV = {
@@ -37,7 +37,7 @@ function cli(cwd: string, args: string[], env: Record<string, string> = {}): str
 
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { env: ENV, encoding: "utf8" }).trim();
 
-const KNOWN = Object.keys(FrontmatterSchema.shape);
+const KNOWN = Object.keys(FrontmatterFields);
 
 const BASE = { id: "2026-03-01-a", date: "2026-03-01", type: "note", title: "A note" };
 
@@ -316,7 +316,7 @@ function seedDated(root: string): string {
 }
 
 // What a newer version that declares the key as a date would do with it (this repo's `isoDate`).
-const NEWER = FrontmatterSchema.extend({
+const NEWER = z.object(FrontmatterFields).passthrough().extend({
   closed_on: z.preprocess(
     (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : v),
     z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be ISO YYYY-MM-DD"),
