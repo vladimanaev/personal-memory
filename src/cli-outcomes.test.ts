@@ -139,7 +139,7 @@ test("add --closes/--drops/--replaces: file, status, open, list, guards, update,
   }
 });
 
-test("hand-edited outcome fields: containment on copy", { timeout: 300_000 }, () => {
+test("hand-edited outcome fields: containment on copy, follows restored on update", { timeout: 300_000 }, () => {
   const root = mkdtempSync(join(tmpdir(), "pm-cli-outcomes-hand-"));
   try {
     seedStore(root, [
@@ -154,6 +154,12 @@ test("hand-edited outcome fields: containment on copy", { timeout: 300_000 }, ()
     assert.match(`${copy.stdout}${copy.stderr}`, /2026-01-01-private-todo/, "the copy names the private target it is blocked by");
     assert.ok(!existsSync(join(root, "memory-graphs", "team-x", "entries", "2026", "01", "2026-01-05-closed-by-hand.md")),
       "a closes-only reference to a private entry never reaches the shared graph");
+
+    // Any update of the hand-edited entry writes the implied follows for the outcomes it keeps.
+    cli(root, ["add", "--update", "2026-01-05-closed-by-hand", "--title", "Closed by hand", "--body", "Done, and noted."]);
+    const fm = frontmatter(root, "2026-01-05-closed-by-hand");
+    assert.deepEqual(fm.closes, ["2026-01-01-private-todo"]);
+    assert.deepEqual(fm.follows, ["2026-01-01-private-todo"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

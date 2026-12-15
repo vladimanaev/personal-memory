@@ -342,7 +342,6 @@ async function cmdAdd(argv: string[]) {
     validateOutcomeTargets(ancestry, source, outcomes);
     validateFollowsTargets(ancestry, source, follows);
   }
-  const mergedFollows = uniq([...(target?.follows ?? []), ...follows]);
   const mergedOutcomes: Partial<Record<LinkField, string[]>> = {};
   for (const field of Object.keys(LINK_FIELDS) as LinkField[]) {
     const ids = uniq([...(target?.[field] ?? []), ...outcomes[field]]);
@@ -350,6 +349,9 @@ async function cmdAdd(argv: string[]) {
   }
   // An update may not give an item a second, different outcome.
   assertOneOutcome(mergedOutcomes);
+  // Every outcome the entry keeps implies a follows — including ones a hand
+  // edit wrote without it.
+  const mergedFollows = uniq([...(target?.follows ?? []), ...follows, ...Object.values(mergedOutcomes).flat()]);
 
   // --- build the final frontmatter ---
   const mergedSourceIds = uniq([...(target?.source_ids ?? []), ...sourceIds]);
