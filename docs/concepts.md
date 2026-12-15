@@ -139,8 +139,9 @@ read time, so there is nothing to keep in sync:
 
 - Recall and query hits carry chain context. Stale members are annotated
   `⤷ superseded by: <id>`, still-current members with later additions get
-  `↳ extended by: <id>`, and pending decisions and todos report `status: open`
-  or `status: resolved by <id>` — in `--format json` too.
+  `↳ extended by: <id>`, and pending decisions and todos report `status: open`,
+  `status: resolved by <id>`, or a stated outcome such as `status: done by <id>`
+  — in `--format json` too.
 - Ranking gets a mild recency boost (at most +2%, decaying over roughly three
   months), so newer entries win near-ties without burying strong older matches.
 - A successor of the same type supersedes; a decision closing an open item
@@ -151,6 +152,8 @@ read time, so there is nothing to keep in sync:
   or pending item after it — and anything that follows only those — leaves it
   open. Its `resolvedBy` is that direct closer: in pending → note → decision
   it reports the note.
+- The writer can state the outcome instead of leaving it to the types (see
+  below). A stated outcome always wins.
 - `memory maintenance` reports **dangling links** — a `follows` pointing at an
   id that no longer exists — so a broken chain never goes unnoticed.
 - The UI shows each chained entry's full timeline in its detail panel, and the
@@ -159,6 +162,55 @@ read time, so there is nothing to keep in sync:
 ![Entry detail showing a timeline from pending-decision to the decision that settled it](assets/ui-chain.png)
 
 The practical effect: an old snapshot cannot masquerade as the current state.
+
+### Stated outcomes: `closes`, `drops`, `replaces`
+
+`follows` says two entries are related; it can't say whether a todo was done,
+dropped, or handed over. Three optional fields on the *later* entry say it,
+each a list of earlier `todo` or `pending-decision` ids:
+
+| Field | CLI | The earlier item | Its status |
+|---|---|---|---|
+| `closes` | `--closes <id,…>` | was done | `done` |
+| `drops` | `--drops <id,…>` | was dropped, or is no longer needed | `dropped` |
+| `replaces` | `--replaces <id,…>` | was carried over to this entry | `carried-over` |
+
+```bash
+memory add --type note --title "Done: send the readout" --closes 2026-06-20-send-readout --body "…"
+memory add --type todo --title "Send the readout next week" --replaces 2026-06-20-send-readout --body "…"
+memory add --type decision --title "Going with vendor A" --closes 2026-06-18-pick-vendor --body "…"
+```
+
+- **Each id also lands in `follows`.** The CLI writes both, so timelines, chain
+  views and versions that predate these fields still see the link (and an
+  older version still reads a note after a todo as closing it).
+- **A stated outcome wins.** The item's status becomes `resolved`, with
+  `resolution` set to `done`, `dropped` or `carried-over` and `resolvedBy` the
+  entry that holds the field — whatever the two types are. If several
+  followers state one, the newest decides.
+- **A stating entry settles only what it names.** A follower that carries any
+  of the three fields does not also close its other plain `follows` targets
+  through the type rule; those are only extended.
+- **Entries with no stated outcome keep the type rule above.** Nothing is
+  migrated; `status: resolved` alone means "closed by inference".
+- **`carried-over` belongs to the old item.** The entry that `replaces` it is
+  a separate item with its own status (a new todo starts open).
+- `closes` and `drops` work on pending decisions too: a decision that settles
+  one should say `--closes`.
+- The write guards for `follows` apply to each field under its own flag:
+  targets must exist, must not be newer, and must not create a cycle. A
+  target must also be a todo or pending-decision, and one entry gives an item
+  one outcome (the same id in two fields is refused, on `--update` too).
+- `memory unlink <id> --follows <x>` removes a stated outcome for `x` along
+  with the link.
+- States like "lapsed" or "not an action" are deliberately not here: they are
+  a consumer's reading of an open item, not a fact the writer records.
+
+**Upgrade note.** The frontmatter schema is strict, so a version that predates
+these fields refuses an entry carrying them. Before any writer on a store —
+or on a shared graph that travels between people — starts writing them, every
+reader and writer should run a version that accepts them: one with these
+fields, or one that keeps unknown frontmatter keys.
 
 ## Retrieval
 

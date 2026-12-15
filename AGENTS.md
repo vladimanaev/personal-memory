@@ -39,8 +39,8 @@ Run with `npx tsx src/cli.ts <cmd>` (Node ≥ 20 — `nvm use 20`).
 
 | Command | Purpose |
 |---|---|
-| `add --title … --type … --people a,b --date YYYY-MM-DD --body "…" [--source-ids …] [--follows <id,…>] [--due YYYY-MM-DD]` | Create/update an entry + index it (dedups on `--source-ids`; `--update <id>`, `--force-new`, `--dup-threshold N` resolve the dup guard; `--follows` chains it to earlier entries; `--due` is todo/pending-decision only). Always lands in the DEFAULT graph (standing rules may then auto-copy it — `→ rule:` output lines); `--graph <name>` is reserved for an explicit user request. Updates refresh EVERY synced copy |
-| `open ["<phrasing>" …] [--source <prefix,…>] [filters] [--overdue \| --no-due] [--limit N] [--format json]` | Unresolved `todo`/`pending-decision` entries a new capture may settle, with per-row evidence (source `exact`/`conversation`, query rank + matched terms) and `confidence` `high`/`candidate`; pass confirmed ids to `add --follows`. `add` refuses to settle an open item by rewriting it (retype or self-follow via its own source id). Rows carry `tags` and `due` / `overdue`; `--overdue` / `--no-due` filter |
+| `add --title … --type … --people a,b --date YYYY-MM-DD --body "…" [--source-ids …] [--follows <id,…>] [--closes\|--drops\|--replaces <id,…>] [--due YYYY-MM-DD]` | Create/update an entry + index it (dedups on `--source-ids`; `--update <id>`, `--force-new`, `--dup-threshold N` resolve the dup guard; `--follows` chains it to earlier entries; `--closes`/`--drops`/`--replaces` state that earlier todos/pending-decisions were done/dropped/carried over (ids also land in `follows`); `--due` is todo/pending-decision only). Always lands in the DEFAULT graph (standing rules may then auto-copy it — `→ rule:` output lines); `--graph <name>` is reserved for an explicit user request. Updates refresh EVERY synced copy |
+| `open ["<phrasing>" …] [--source <prefix,…>] [filters] [--overdue \| --no-due] [--limit N] [--format json]` | Unresolved `todo`/`pending-decision` entries a new capture may settle, with per-row evidence (source `exact`/`conversation`, query rank + matched terms) and `confidence` `high`/`candidate`; pass confirmed ids to `add --closes`/`--drops`/`--replaces` (or `--follows`). `add` refuses to settle an open item by rewriting it (retype or self-follow via its own source id). Rows carry `tags` and `due` / `overdue`; `--overdue` / `--no-due` filter |
 | `due <id> <YYYY-MM-DD\|none>` | Set a `todo`/`pending-decision`'s due date (settled or not), or clear one from any entry (every graph copy; commits every member store). Flags, never settles |
 | `unlink <id> --follows <earlier-id,…>` | Remove wrong timeline links (commits every member store); the earlier entry is `[open]` again unless another entry follows it |
 | `tag <id> [--add a,b] [--remove c] [--dry-run]` | Edit one entry's tags in place across all copies (only `tags`/`updated` change; commits every member store). Added tags are judged against standing rules like a capture; removing a tag never changes memberships |
@@ -109,6 +109,7 @@ Run with `npx tsx src/cli.ts <cmd>` (Node ≥ 20 — `nvm use 20`).
   tags: [partnership, roadmap]
   source_ids: [slack:C0123ABCD:1700000000.0012]  # canonical external ids — dedup anchor
   follows: [2026-06-20-acme-codev-pending]  # timeline link: earlier entries this one develops/settles
+  closes: [2026-06-20-acme-codev-pending]   # optional: stated outcome (also drops / replaces) — see Timeline chains
   due: 2026-07-03                       # todo/pending-decision only: when it is due (open items past it show ⚠ overdue)
   updated: 2026-06-30                   # last refresh (date stays = first-seen)
   # summary entries also carry: sources: [<entry-ids>]
@@ -133,7 +134,11 @@ Run with `npx tsx src/cli.ts <cmd>` (Node ≥ 20 — `nvm use 20`).
   type or closes an open item (decision/todo/note/event/achievement after a
   pending-decision/todo); anything else **extends** it. An open item is
   `resolved` only by a direct superseding follower — never through an
-  extending one (a meeting, summary or pending item). Stale members print
+  extending one (a meeting, summary or pending item). **Stated outcomes** win
+  over that type rule: a follower's `closes` / `drops` / `replaces` (each id also
+  in its `follows`) mark the earlier todo/pending-decision `resolved` with
+  `resolution: done|dropped|carried-over` and `resolvedBy` = that follower
+  (`[done → <id>]`); such a follower settles only the ids it names. Stale members print
   `⤷ superseded by: <id>` (and rank lower, never hidden); still-current
   members with later developments print `↳ extended by: <id>`. `list`/`person` mark open items
   `[open]` / `[resolved → <id>]`. Settle an open matter with a **new** linked

@@ -30,7 +30,7 @@ export const FTS_INDEX_OPTIONS = {
 
 /** Every `CatalogEntryRow` column except `lex` — what a meta read selects. */
 export const META_COLUMNS: readonly string[] = Object.freeze([
-  "id", "date", "updated", "type", "title", "people", "teams", "tags", "graphs", "follows", "sources", "source_ids", "hash", "home_path", "paths_json", "len", "chunks",
+  "id", "date", "updated", "type", "title", "people", "teams", "tags", "graphs", "follows", "closes", "drops", "replaces", "sources", "source_ids", "hash", "home_path", "paths_json", "len", "chunks",
 ]);
 
 export function entryRowFor(e: MemoryEntry, root: string): CatalogEntryRow {
@@ -48,6 +48,9 @@ export function entryRowFor(e: MemoryEntry, root: string): CatalogEntryRow {
     tags: packSlugs(e.tags),
     graphs: packSlugs(e.graphs),
     follows: packList(e.follows),
+    closes: packList(e.closes),
+    drops: packList(e.drops),
+    replaces: packList(e.replaces),
     sources: packList(e.sources),
     source_ids: packList(e.source_ids),
     hash: hashEntry(e),
@@ -78,6 +81,9 @@ export function memoryTypeOf(type: string, id: string): MemoryType {
 export function metaFromRow(row: Omit<CatalogEntryRow, "lex">, root: string): CatalogEntryMeta {
   const sources = unpackList(row.sources);
   const follows = unpackList(row.follows);
+  const closes = unpackList(row.closes);
+  const drops = unpackList(row.drops);
+  const replaces = unpackList(row.replaces);
   const sourceIds = unpackList(row.source_ids);
   const paths: Record<string, string> = {};
   for (const [g, p] of Object.entries(JSON.parse(row.paths_json) as Record<string, string>)) paths[g] = join(root, p);
@@ -93,6 +99,9 @@ export function metaFromRow(row: Omit<CatalogEntryRow, "lex">, root: string): Ca
     graphs: unpackList(row.graphs),
     ...(sources.length ? { sources } : {}),
     ...(follows.length ? { follows } : {}),
+    ...(closes.length ? { closes } : {}),
+    ...(drops.length ? { drops } : {}),
+    ...(replaces.length ? { replaces } : {}),
     ...(sourceIds.length ? { source_ids: sourceIds } : {}),
     hash: row.hash,
     path: join(root, row.home_path),

@@ -39,6 +39,7 @@ import { comboboxHtml, wireCombobox } from "./combobox.js";
  * @property {{ id: string, type: string, date: string }} latest
  * @property {string} [resolvedBy]
  * @property {"open"|"resolved"} [status]
+ * @property {"done"|"dropped"|"carried-over"} [resolution]
  * @property {string[]} [dangling]
  *
  * @typedef {Object} IndexStatus
@@ -1053,7 +1054,7 @@ function chainTimelineHtml(e) {
   const c = /** @type {ChainInfo} */ (e.chain);
   const status = c.status
     ? `<div class="tl-status is-${c.status}">${
-        c.status === "resolved" ? `resolved${c.resolvedBy ? ` by ${esc(c.resolvedBy)}` : ""}` : "open"
+        c.status === "resolved" ? `${c.resolution ?? "resolved"}${c.resolvedBy ? ` by ${esc(c.resolvedBy)}` : ""}` : "open"
       }</div>`
     : "";
   const rows = members

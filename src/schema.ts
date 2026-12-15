@@ -62,6 +62,17 @@ const KnownFrontmatterSchema = z
      */
     follows: z.array(slug).optional(),
     /**
+     * Explicit outcomes for EARLIER open items (`todo` / `pending-decision`),
+     * set on the later entry that reports them: `closes` — the item was done;
+     * `drops` — it was dropped or is no longer needed; `replaces` — it was
+     * carried over to this entry. The CLI also writes each id into `follows`,
+     * so chain views and versions that predate these fields keep working. An
+     * explicit field wins over the type rule — see `buildChainIndex`.
+     */
+    closes: z.array(slug).optional(),
+    drops: z.array(slug).optional(),
+    replaces: z.array(slug).optional(),
+    /**
      * Last-refresh date (ISO). `date` stays immutable (first-seen / event date);
      * `updated` records when a same-source re-capture last changed this entry.
      */
@@ -365,6 +376,9 @@ export interface CatalogEntryRow {
   tags: string;
   graphs: string;
   follows: string;
+  closes: string;
+  drops: string;
+  replaces: string;
   sources: string;
   source_ids: string;
   hash: string;

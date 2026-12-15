@@ -8,7 +8,7 @@ import type { CatalogEntryMeta } from "./catalog.js";
 import { requireEntry } from "./membership.js";
 import { openCatalogForWrite, syncIndex } from "./store.js";
 import { commitMemoryRepo } from "./memory-git.js";
-import { chainAncestry, validateFollowsTargets } from "./chains.js";
+import { chainAncestry, linkTargets, LINK_FIELDS, validateFollowsTargets, type LinkField } from "./chains.js";
 
 export const GRAPH_MAINTENANCE_PATH = join(INDEX_DIR, "graph-maintenance.json");
 
@@ -501,8 +501,9 @@ async function writeFollows(
 
 /**
  * Remove `follows` links from an existing entry — the undo for a link that
- * was wrong (e.g. an outcome chained to an item it doesn't settle). The
- * earlier entry regains `[open]` if nothing else follows it.
+ * was wrong (e.g. an outcome chained to an item it doesn't settle). An
+ * explicit outcome (`closes` / `drops` / `replaces`) for the same id goes
+ * with it. The earlier entry regains `[open]` if nothing else follows it.
  */
 export async function removeChainLink(opts: {
   laterId: string;
@@ -512,10 +513,18 @@ export async function removeChainLink(opts: {
   const catalog = await openCatalogForWrite();
   const entry = await requireEntry(catalog, opts.laterId);
   const current = entry.follows ?? [];
-  const missing = opts.follows.filter((id) => !current.includes(id));
+  const missing = opts.follows.filter((id) => !linkTargets(entry).includes(id));
   if (missing.length) throw new Error(`${entry.id} does not follow ${missing.join(", ")}`);
   const kept = current.filter((id) => !opts.follows.includes(id));
-  return writeFollows(entry, kept, `Unlink memory: ${entry.id} no longer follows ${opts.follows.join(", ")}`, opts.refreshAudit);
+  const patch: Record<string, unknown> = { follows: kept.length ? kept : undefined };
+  for (const field of Object.keys(LINK_FIELDS) as LinkField[]) {
+    const ids = entry[field];
+    if (!ids?.some((id) => opts.follows.includes(id))) continue;
+    const rest = ids.filter((id) => !opts.follows.includes(id));
+    patch[field] = rest.length ? rest : undefined;
+  }
+  const r = await rewriteFrontmatter(entry, patch, `Unlink memory: ${entry.id} no longer follows ${opts.follows.join(", ")}`, opts.refreshAudit);
+  return { laterId: entry.id, follows: kept, changed: true, ...r };
 }
 
 export interface DueDateResult {

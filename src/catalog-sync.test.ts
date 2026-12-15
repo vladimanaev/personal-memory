@@ -6,6 +6,8 @@ import { join, relative } from "node:path";
 import * as lancedb from "@lancedb/lancedb";
 import { hashEntry } from "./ingest.js";
 import { metaOf } from "./catalog.js";
+import { buildChainIndex } from "./chains.js";
+import { CATALOG_VERSION } from "./index-slots.js";
 import { LanceCatalog } from "./catalog-lance.js";
 import type { Store } from "./graphs.js";
 import type { MemoryEntry } from "./schema.js";
@@ -46,6 +48,9 @@ interface EntrySpec {
   body?: string;
   tags?: string[];
   follows?: string[];
+  closes?: string[];
+  drops?: string[];
+  replaces?: string[];
   /** Ids of the entries a `summary` compacts — the other half of `referrers`. */
   sources?: string[];
   updated?: string;
@@ -69,6 +74,7 @@ function makeEntry(root: string, p: EntrySpec): MemoryEntry {
     `title: ${JSON.stringify(title)}`,
     ...(tags.length ? ["tags:", ...tags.map((t) => `  - ${t}`)] : []),
     ...(p.follows?.length ? ["follows:", ...p.follows.map((f) => `  - ${f}`)] : []),
+    ...(["closes", "drops", "replaces"] as const).flatMap((k) => (p[k]?.length ? [`${k}:`, ...p[k]!.map((f) => `  - ${f}`)] : [])),
     ...(p.sources?.length ? ["sources:", ...p.sources.map((s) => `  - ${s}`)] : []),
     ...(p.updated ? [`updated: ${p.updated}`] : []),
     "---",
@@ -91,6 +97,9 @@ function makeEntry(root: string, p: EntrySpec): MemoryEntry {
     tags,
     ...(p.sources?.length ? { sources: p.sources } : {}),
     ...(p.follows?.length ? { follows: p.follows } : {}),
+    ...(p.closes?.length ? { closes: p.closes } : {}),
+    ...(p.drops?.length ? { drops: p.drops } : {}),
+    ...(p.replaces?.length ? { replaces: p.replaces } : {}),
     ...(p.updated ? { updated: p.updated } : {}),
     body,
     path: paths[graphs[0]!]!,
@@ -161,6 +170,7 @@ test("entryRowFor/metaFromRow round-trip to the same meta LegacyCatalog would em
       { id: "2026-01-01-plain" },
       { id: "2026-03-01-rich", date: "2026-03-01", type: "decision" as const, tags: ["budget", "k8s"], follows: ["2026-01-01-plain"], updated: "2026-04-01", graphs: ["default", "team-x"] },
       { id: "2026-05-01-rollup", date: "2026-05-01", type: "summary" as const, sources: ["2026-01-01-plain", "2026-03-01-rich"] },
+      { id: "2026-06-01-outcome", date: "2026-06-01", follows: ["2026-01-01-plain", "2026-03-01-rich"], closes: ["2026-01-01-plain"], drops: ["2026-03-01-rich"], replaces: ["2026-01-01-plain"] },
     ]) {
       const e = makeEntry(root, spec);
       const { lex: _lex, ...row } = entryRowFor(e, root);
@@ -268,6 +278,57 @@ test("LanceCatalog.open with autoRefresh builds the catalog from the Markdown on
     await ensureCatalogIndices(await lancedb.connect(dir));
     const reopened = await LanceCatalog.open({ slot: "next", dir, root, stores, mode: "fts", autoRefresh: false });
     assert.deepEqual((await reopened.lexical("budget", new Set(["2026-01-01-a"]), 10)).map((h) => h.id), ["2026-01-01-a"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("LanceCatalog: explicit link fields reach linked() and referrers(), so chain status matches the legacy reading", async () => {
+  const root = tempRoot("pm-catlinks-");
+  try {
+    const dir = join(root, ".index", "slots", "next");
+    const stores = [storeOf(root, "default")];
+    makeEntry(root, { id: "2026-01-01-todo", type: "todo" });
+    makeEntry(root, { id: "2026-01-02-todo-b", date: "2026-01-02", type: "todo" });
+    makeEntry(root, { id: "2026-01-05-done", date: "2026-01-05", follows: ["2026-01-01-todo"], closes: ["2026-01-01-todo"] });
+    // a hand edit: the explicit field without the matching follows still links
+    makeEntry(root, { id: "2026-01-06-dropped", date: "2026-01-06", drops: ["2026-01-02-todo-b"] });
+
+    const catalog = await LanceCatalog.open({ slot: "next", dir, root, stores, mode: "postings" });
+    const linked = await catalog.linked();
+    assert.deepEqual(linked.map((m) => m.id), ["2026-01-01-todo", "2026-01-02-todo-b", "2026-01-05-done", "2026-01-06-dropped"]);
+    assert.deepEqual(linked.find((m) => m.id === "2026-01-06-dropped"), { id: "2026-01-06-dropped", type: "note", date: "2026-01-06", drops: ["2026-01-02-todo-b"] });
+    const idx = buildChainIndex(linked);
+    assert.equal(idx.get("2026-01-01-todo")!.resolution, "done");
+    assert.equal(idx.get("2026-01-02-todo-b")!.resolution, "dropped");
+    assert.deepEqual((await catalog.referrers("2026-01-02-todo-b")).map((m) => m.id), ["2026-01-06-dropped"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("LanceCatalog: a read rebuilds tables written under an older catalog version (no explicit-link columns)", async () => {
+  const root = tempRoot("pm-catversion-");
+  try {
+    const dir = join(root, ".index", "slots", "next");
+    const stores = [storeOf(root, "default")];
+    const todo = makeEntry(root, { id: "2026-01-01-todo", type: "todo" });
+    const done = makeEntry(root, { id: "2026-01-05-done", date: "2026-01-05", follows: ["2026-01-01-todo"], closes: ["2026-01-01-todo"] });
+
+    // A version-1 catalog: today's rows minus the three new columns, and a manifest that is fresh by mtimes.
+    const db = await lancedb.connect(dir);
+    const oldRows = [todo, done].map((e) => {
+      const { closes: _c, drops: _d, replaces: _r, ...row } = entryRowFor(e, root);
+      return row as unknown as Record<string, unknown>;
+    });
+    await db.createTable("entries", oldRows);
+    await writeManifest(dir, { ...(await manifestFor(db, await scanDirMtimes(stores, root), null)), catalogVersion: 1 });
+
+    const catalog = await LanceCatalog.open({ slot: "next", dir, root, stores, mode: "postings" });
+    const idx = buildChainIndex(await catalog.linked());
+    assert.equal(idx.get("2026-01-01-todo")!.resolution, "done", "the rebuilt catalog carries closes");
+    assert.equal((await readManifest(dir))?.catalogVersion, CATALOG_VERSION, "the manifest records the current version");
+    assert.deepEqual(await catalog.refresh(), { refreshed: false }, "a current catalog is not rebuilt again");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
