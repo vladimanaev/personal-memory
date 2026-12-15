@@ -4,11 +4,11 @@ import matter from "gray-matter";
 import { DEFAULT_GRAPH, FrontmatterSchema, sortGraphs, type Frontmatter, type GraphId, type MemoryEntry } from "./schema.js";
 import { INDEX_DIR, ROOT, writeEntryAll } from "./ingest.js";
 import { storeFor, validateContainment } from "./graphs.js";
-import type { CatalogEntryMeta } from "./catalog.js";
+import { chainSourceOf, type CatalogEntryMeta } from "./catalog.js";
 import { requireEntry } from "./membership.js";
 import { openCatalogForWrite, syncIndex } from "./store.js";
 import { commitMemoryRepo } from "./memory-git.js";
-import { chainAncestry, linkTargets, LINK_FIELDS, validateFollowsTargets, type LinkField } from "./chains.js";
+import { buildChainIndex, chainAncestry, entryStatus, linkTargets, LINK_FIELDS, validateFollowsTargets, type ChainSource, type LinkField } from "./chains.js";
 
 export const GRAPH_MAINTENANCE_PATH = join(INDEX_DIR, "graph-maintenance.json");
 
@@ -414,10 +414,20 @@ export async function proposeSlugMerge(kind: SlugKind, from: string, to: string,
   return refreshGraphMaintenanceAudit();
 }
 
+/** An item whose status a link edit changed, other than the ids it named. */
+export interface StatusChange {
+  id: string;
+  /** `open`, `resolved`, or the stated outcome (`done` / `dropped` / `carried-over`), with its entry. */
+  before: string;
+  after: string;
+}
+
 export interface ChainLinkResult {
   laterId: string;
   follows: string[];
   changed: boolean;
+  /** Side effects on the entry's OTHER link targets (unlink only); absent when there are none. */
+  statusChanges?: StatusChange[];
   path?: string;
   index?: { added: number; removed: number; unchanged: number };
   afterCommit?: boolean;
@@ -523,8 +533,35 @@ export async function removeChainLink(opts: {
     const rest = ids.filter((id) => !opts.follows.includes(id));
     patch[field] = rest.length ? rest : undefined;
   }
+  // Removing an entry's last stated outcome hands its remaining plain
+  // `follows` back to the type rule, which can settle (or reopen) another
+  // item. Work that out before writing, so the caller can say so.
+  const linked = await catalog.linked();
+  const patched = { ...chainSourceOf(entry), ...patch } as ChainSource & Record<string, unknown>;
+  for (const k of Object.keys(patched)) if (patched[k] === undefined) delete patched[k];
+  const statusChanges = statusDiff(linked, [...linked.filter((e) => e.id !== entry.id), patched], linkTargets(entry).filter((id) => !opts.follows.includes(id)));
   const r = await rewriteFrontmatter(entry, patch, `Unlink memory: ${entry.id} no longer follows ${opts.follows.join(", ")}`, opts.refreshAudit);
-  return { laterId: entry.id, follows: kept, changed: true, ...r };
+  return { laterId: entry.id, follows: kept, changed: true, ...(statusChanges.length ? { statusChanges } : {}), ...r };
+}
+
+/** How the status of each of `ids` differs between two chain inputs (open types only). */
+function statusDiff(before: ChainSource[], after: ChainSource[], ids: string[]): StatusChange[] {
+  const label = (index: ReturnType<typeof buildChainIndex>, e: ChainSource): string => {
+    const s = entryStatus(e, index);
+    if (!s) return "";
+    return s.status === "open" ? "open" : `${s.resolution ?? "resolved"} by ${s.resolvedBy ?? "?"}`;
+  };
+  const was = buildChainIndex(before);
+  const now = buildChainIndex(after);
+  const byId = new Map(before.map((e) => [e.id, e]));
+  const out: StatusChange[] = [];
+  for (const id of ids) {
+    const e = byId.get(id);
+    if (!e) continue;
+    const [b, a] = [label(was, e), label(now, e)];
+    if (b !== a) out.push({ id, before: b, after: a });
+  }
+  return out;
 }
 
 export interface DueDateResult {

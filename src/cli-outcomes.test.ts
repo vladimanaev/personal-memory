@@ -158,3 +158,26 @@ test("hand-edited outcome fields: containment on copy", { timeout: 300_000 }, ()
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("unlink: removing an entry's last stated outcome reports what the type rule now settles", { timeout: 300_000 }, () => {
+  const root = mkdtempSync(join(tmpdir(), "pm-cli-outcomes-unlink-"));
+  try {
+    seedStore(root, [
+      { id: "2026-01-01-todo-a", date: "2026-01-01", type: "todo", title: "Todo A", body: "First." },
+      { id: "2026-01-01-todo-b", date: "2026-01-01", type: "todo", title: "Todo B", body: "Second." },
+      { id: "2026-01-05-note", date: "2026-01-05", type: "note", title: "Note", body: "A is done; B is related.",
+        follows: ["2026-01-01-todo-a", "2026-01-01-todo-b"], closes: ["2026-01-01-todo-a"] },
+    ]);
+    runInStore(root, `const s = await import(${STORE_MOD}); console.log(JSON.stringify(await s.syncIndex()));`);
+    assert.deepEqual(openIds(root), ["2026-01-01-todo-b"], "the stating note leaves its plain follows open");
+
+    const out = cli(root, ["unlink", "2026-01-05-note", "--follows", "2026-01-01-todo-a"]);
+    assert.match(out, /⚠ 2026-01-01-todo-b is now resolved by 2026-01-05-note \(was open\)/);
+    assert.deepEqual(openIds(root), ["2026-01-01-todo-a"], "the warning matches what open now reports");
+
+    const quiet = cli(root, ["unlink", "2026-01-05-note", "--follows", "2026-01-01-todo-b"]);
+    assert.ok(!quiet.includes("⚠"), "the unlinked id itself reopening is expected, not a side effect");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

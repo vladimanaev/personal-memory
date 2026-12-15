@@ -520,6 +520,10 @@ async function cmdUnlink(argv: string[]) {
   console.log(`✓ unlinked ${id} → no longer follows ${follows.join(", ")}` +
     (result.follows.length ? ` (still follows ${result.follows.join(", ")})` : ""));
   console.log(`  ${result.path}`);
+  for (const c of result.statusChanges ?? []) {
+    console.log(`  ⚠ ${c.id} is now ${c.after} (was ${c.before}) — ${id} states no outcome any more, so the type rule ` +
+      `applies to its plain follows; state one with add --update ${id} --closes|--drops|--replaces, or unlink ${c.id} too`);
+  }
 }
 
 async function cmdDue(argv: string[]) {
