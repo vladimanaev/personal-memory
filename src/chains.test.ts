@@ -576,3 +576,19 @@ test("assertOneOutcome: one outcome per id", () => {
   assert.throws(() => assertOneOutcome({ closes: ["a"], drops: ["a"] }), /'a' cannot be in both closes and drops/);
   assert.throws(() => assertOneOutcome({ drops: ["x"], replaces: ["x"] }), /both drops and replaces/);
 });
+
+test("same-day stated outcomes: the result does not depend on input order", () => {
+  // B develops A (same day), C is unrelated; pairwise tie-breaking used to pick B or C by order.
+  const a = entry({ id: "2026-01-05-c-done", date: "2026-01-05", type: "note", follows: [TODO], closes: [TODO] });
+  const b = entry({ id: "2026-01-05-a-dropped", date: "2026-01-05", type: "note", follows: [TODO, a.id], drops: [TODO] });
+  const c = entry({ id: "2026-01-05-b-carried", date: "2026-01-05", type: "todo", follows: [TODO], replaces: [TODO] });
+  const todo = entry({ id: TODO, date: "2026-01-01", type: "todo" });
+  const orders = [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]];
+  const results = orders.map((o) => {
+    const t = buildChainIndex([todo, ...o]).get(TODO)!;
+    return `${t.resolution} ${t.resolvedBy} ${t.current.id} ${t.latest.id}`;
+  });
+  assert.equal(new Set(results).size, 1, results.join("\n"));
+  // A is an ancestor of B, so it never wins the tie; between B and C the id decides.
+  assert.equal(results[0], `carried-over ${c.id} ${c.id} ${c.id}`);
+});

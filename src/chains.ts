@@ -293,13 +293,18 @@ export function buildChainIndex(entries: ChainSource[]): Map<string, ChainAnnota
   const index = new Map<string, ChainAnnotation>();
   if (members.size === 0) return index;
 
-  const newer = (a: string, b: string): string => {
-    const cmp = refDate(byId.get(a)!).localeCompare(refDate(byId.get(b)!));
-    if (cmp !== 0) return cmp > 0 ? a : b;
-    // Same-day: topology decides — a link points at the newer development.
-    if (descendants(a, next).includes(b)) return b;
-    if (descendants(b, next).includes(a)) return a;
-    return a.localeCompare(b) >= 0 ? a : b;
+  /**
+   * The newest of `ids` by refDate. Among same-day candidates topology
+   * decides — a link points at the newer development, so a candidate that
+   * another tied candidate descends from is never the newest — and only then
+   * the id. Choosing over the whole set (not pairwise) keeps the answer
+   * independent of input order.
+   */
+  const newestOf = (ids: string[]): string => {
+    const top = ids.reduce((m, id) => (refDate(byId.get(id)!) > m ? refDate(byId.get(id)!) : m), "");
+    const tied = ids.filter((id) => refDate(byId.get(id)!) === top);
+    const leaves = tied.filter((a) => !tied.some((b) => b !== a && descendants(a, next).includes(b)));
+    return (leaves.length ? leaves : tied).reduce((a, b) => (b.localeCompare(a) > 0 ? b : a));
   };
 
   // Latest member per connected component (undirected walk over valid links).
@@ -316,7 +321,7 @@ export function buildChainIndex(entries: ChainSource[]): Map<string, ChainAnnota
       component.push(cur);
       queue.push(...(prev.get(cur) ?? []), ...(next.get(cur) ?? []));
     }
-    const latest = component.reduce(newer);
+    const latest = newestOf(component);
     for (const id of component) latestOf.set(id, latest);
   }
 
@@ -336,7 +341,7 @@ export function buildChainIndex(entries: ChainSource[]): Map<string, ChainAnnota
     for (const p of prev.get(id) ?? []) relations[p] = linkRelation(byId.get(p)!, e);
     for (const n of next.get(id) ?? []) relations[n] = linkRelation(e, byId.get(n)!);
     const replacements = descendants(id, supersedingNext);
-    const currentEntry = byId.get(replacements.length ? replacements.reduce(newer) : id)!;
+    const currentEntry = byId.get(replacements.length ? newestOf(replacements) : id)!;
     const annotation: ChainAnnotation = {
       prev: prev.get(id) ?? [],
       next: next.get(id) ?? [],
@@ -356,7 +361,7 @@ export function buildChainIndex(entries: ChainSource[]): Map<string, ChainAnnota
       const stated = (next.get(id) ?? []).filter((f) => resolutionFor(byId.get(f)!, id));
       const closers = supersedingNext.get(id) ?? [];
       if (stated.length > 0) {
-        const by = stated.reduce(newer);
+        const by = newestOf(stated);
         annotation.status = "resolved";
         annotation.resolvedBy = by;
         annotation.resolution = resolutionFor(byId.get(by)!, id);
@@ -365,7 +370,7 @@ export function buildChainIndex(entries: ChainSource[]): Map<string, ChainAnnota
       } else {
         annotation.status = "resolved";
         annotation.resolvedBy =
-          closers.find((d) => byId.get(d)!.type === "decision") ?? closers.reduce(newer);
+          closers.find((d) => byId.get(d)!.type === "decision") ?? newestOf(closers);
       }
     }
 
