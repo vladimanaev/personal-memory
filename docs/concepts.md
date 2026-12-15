@@ -203,9 +203,17 @@ memory add --type decision --title "Going with vendor A" --closes 2026-06-18-pic
 - The write guards for `follows` apply to each field under its own flag:
   targets must exist, must not be newer, and must not create a cycle. A
   target must also be a todo or pending-decision, and one entry gives an item
-  one outcome (the same id in two fields is refused, on `--update` too).
+  one outcome: the same id in two fields is refused on `--update` too, and in
+  hand-written frontmatter it is invalid like any other schema error.
+- An item that has a stated outcome can't be retyped out of the open types
+  (`add --update <id> --type note` is refused; todo ↔ pending-decision is
+  fine).
+- Containment (copy, move, sync, the review queue) checks all three fields as
+  well as `follows` and `sources`.
 - `memory unlink <id> --follows <x>` removes a stated outcome for `x` along
-  with the link.
+  with the link. If that leaves the entry with no stated outcome, its other
+  plain `follows` fall back to the type rule; `unlink` prints a `⚠` line for
+  any item whose status changes that way.
 - States like "lapsed" or "not an action" are deliberately not here: they are
   a consumer's reading of an open item, not a fact the writer records.
 

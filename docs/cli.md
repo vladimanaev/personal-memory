@@ -108,8 +108,10 @@ rewriting the old one. See [timeline chains](concepts.md#timeline-chains).
 `add --closes|--drops|--replaces <id,…>` (also with `--update`) states what
 happened to earlier todos or pending decisions: done, dropped, or carried over
 to this entry. Each id is also written into `follows`, gets the same guards,
-and must be a todo or pending-decision. `unlink` removes the stated outcome
-together with the link. See
+and must be a todo or pending-decision. An item with a stated outcome can't be
+retyped out of the open types. `unlink` removes the stated outcome together
+with the link, and warns (`⚠`) when that changes the status of another item
+the entry still follows. See
 [stated outcomes](concepts.md#stated-outcomes-closes-drops-replaces).
 
 ## Due dates
