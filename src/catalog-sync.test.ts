@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import * as lancedb from "@lancedb/lancedb";
@@ -12,6 +12,7 @@ import { LanceCatalog } from "./catalog-lance.js";
 import type { Store } from "./graphs.js";
 import type { MemoryEntry } from "./schema.js";
 import {
+  catalogOutdated,
   dropCatalogTables,
   ensureCatalogIndices,
   entryRowFor,
@@ -323,12 +324,93 @@ test("LanceCatalog: a read rebuilds tables written under an older catalog versio
     });
     await db.createTable("entries", oldRows);
     await writeManifest(dir, { ...(await manifestFor(db, await scanDirMtimes(stores, root), null)), catalogVersion: 1 });
+    writeFileSync(join(dir, "meta.json"), JSON.stringify({ ...SLOT_META_V1 }));
 
     const catalog = await LanceCatalog.open({ slot: "next", dir, root, stores, mode: "postings" });
     const idx = buildChainIndex(await catalog.linked());
     assert.equal(idx.get("2026-01-01-todo")!.resolution, "done", "the rebuilt catalog carries closes");
     assert.equal((await readManifest(dir))?.catalogVersion, CATALOG_VERSION, "the manifest records the current version");
+    const meta = JSON.parse(readFileSync(join(dir, "meta.json"), "utf8")) as Record<string, unknown>;
+    assert.deepEqual(meta, { ...SLOT_META_V1, catalogVersion: CATALOG_VERSION }, "meta.json records it too, so the next write does not rebuild again");
     assert.deepEqual(await catalog.refresh(), { refreshed: false }, "a current catalog is not rebuilt again");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const SLOT_META_V1 = { format: 2, indexVersion: 6, embedderId: "fake", dim: 8, catalogVersion: 1, vectorIndex: "flat", headerTable: false, lexical: "fts", builtAt: "2026-01-01T00:00:00.000Z" };
+
+/** A version-1 entries table: today's rows minus the explicit link columns. */
+async function writeV1Entries(db: lancedb.Connection, root: string, entries: MemoryEntry[]): Promise<void> {
+  await db.createTable("entries", entries.map((e) => {
+    const { closes: _c, drops: _d, replaces: _r, ...row } = entryRowFor(e, root);
+    return row as unknown as Record<string, unknown>;
+  }));
+}
+
+test("catalogOutdated: no table, a version mismatch, a missing column, a current catalog", async () => {
+  const root = tempRoot("pm-catoutdated-");
+  try {
+    const dir = join(root, "slot");
+    const stores = [storeOf(root, "default")];
+    const e = makeEntry(root, { id: "2026-01-01-a" });
+    const db = await lancedb.connect(dir);
+    assert.equal(await catalogOutdated(db, null), false, "nothing to migrate when there is no table");
+    await writeV1Entries(db, root, [e]);
+    const current = await manifestFor(db, await scanDirMtimes(stores, root), null);
+    assert.equal(await catalogOutdated(db, null), true, "a missing manifest cannot pass an old table off as current");
+    assert.equal(await catalogOutdated(db, current), true, "even a manifest claiming the current version does not");
+    await dropCatalogTables(db);
+    await syncCatalogTables(db, [e], { root });
+    assert.equal(await catalogOutdated(db, null), false, "a current table needs no manifest to be read");
+    assert.equal(await catalogOutdated(db, { ...current, catalogVersion: CATALOG_VERSION - 1 }), true, "another version is rebuilt");
+    assert.equal(await catalogOutdated(db, current), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("LanceCatalog: a v1 table with a missing manifest is rebuilt, not labelled v2", async () => {
+  const root = tempRoot("pm-catnomanifest-");
+  try {
+    const dir = join(root, ".index", "slots", "next");
+    const stores = [storeOf(root, "default")];
+    const todo = makeEntry(root, { id: "2026-01-01-todo", type: "todo" });
+    const done = makeEntry(root, { id: "2026-01-05-done", date: "2026-01-05", follows: ["2026-01-01-todo"], closes: ["2026-01-01-todo"] });
+    await writeV1Entries(await lancedb.connect(dir), root, [todo, done]); // and no manifest at all
+
+    const catalog = await LanceCatalog.open({ slot: "next", dir, root, stores, mode: "postings" });
+    assert.equal(buildChainIndex(await catalog.linked()).get("2026-01-01-todo")!.resolution, "done");
+    assert.equal(await catalogOutdated(await lancedb.connect(dir), await readManifest(dir)), false, "the rebuilt table has every column");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("LanceCatalog: an upgrade interrupted after dropping entries rebuilds both tables, no duplicate file rows", async () => {
+  const root = tempRoot("pm-catinterrupt-");
+  try {
+    const dir = join(root, ".index", "slots", "next");
+    const stores = [storeOf(root, "default")];
+    makeEntry(root, { id: "2026-01-01-a" });
+    makeEntry(root, { id: "2026-01-02-b", date: "2026-01-02" });
+    const gone = makeEntry(root, { id: "2026-01-03-gone", date: "2026-01-03" });
+    await LanceCatalog.open({ slot: "next", dir, root, stores, mode: "postings" });
+    const db = await lancedb.connect(dir);
+    assert.equal(await (await openCatalogTables(db)).files!.countRows(), 3);
+
+    // The old drop order stopped half-way: entries gone, files kept, the manifest still v1.
+    await db.dropTable("entries");
+    const manifest = await readManifest(dir);
+    await writeManifest(dir, { ...manifest!, catalogVersion: 1 });
+    unlinkSync(gone.path); // and an entry went away meanwhile
+
+    const catalog = await LanceCatalog.open({ slot: "next", dir, root, stores, mode: "postings" });
+    assert.equal(await catalog.count(), 2);
+    assert.deepEqual(await fileRelpaths(db), [
+      relative(root, join(storeDirOf(root, "default"), "entries", "2026", "01", "2026-01-01-a.md")),
+      relative(root, join(storeDirOf(root, "default"), "entries", "2026", "01", "2026-01-02-b.md")),
+    ], "one file row per copy on disk — nothing duplicated, nothing orphaned");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

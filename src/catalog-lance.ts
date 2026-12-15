@@ -2,8 +2,7 @@ import { readFile } from "node:fs/promises";
 import matter from "gray-matter";
 import * as lancedb from "@lancedb/lancedb";
 import { byChainId, chainSourceOf, lexicalMode, type Catalog, type CatalogEntryMeta, type LexicalHit, type LexicalMode } from "./catalog.js";
-import { META_COLUMNS, dropCatalogTables, likeLiteral, metaFromRow, openCatalogTables, readManifest, scanDirMtimes, sqlList, syncCatalogFromDisk } from "./catalog-sync.js";
-import { CATALOG_VERSION } from "./index-slots.js";
+import { META_COLUMNS, catalogOutdated, dropCatalogTables, likeLiteral, metaFromRow, openCatalogTables, readManifest, recordCatalogVersion, scanDirMtimes, sqlList, syncCatalogFromDisk } from "./catalog-sync.js";
 import { ROOT } from "./ingest.js";
 import { listGraphStores, type Store } from "./graphs.js";
 import { bm25Scores, buildLexicalFromTokens, tokenize, type LexicalIndex } from "./lexical.js";
@@ -167,7 +166,8 @@ export class LanceCatalog implements Catalog {
     // Tables written under another catalog version lack today's columns: a
     // read must rebuild them (from the Markdown — vectors are untouched)
     // before it can select from them.
-    if (this.table && manifest && manifest.catalogVersion !== CATALOG_VERSION) {
+    const migrate = await catalogOutdated(this.db, manifest);
+    if (migrate) {
       await dropCatalogTables(this.db);
       this.table = null;
     }
@@ -184,6 +184,7 @@ export class LanceCatalog implements Catalog {
     }
     if (!stale) return { refreshed: false };
     await syncCatalogFromDisk(this.db, this.dir, { root: this.root, stores: this.stores });
+    if (migrate) await recordCatalogVersion(this.dir);
     this.table = (await openCatalogTables(this.db)).entries;
     this.postings = null;
     if (process.env.MEMORY_QUIET !== "1") console.error(`↻ catalog refreshed (${this.slot})`);

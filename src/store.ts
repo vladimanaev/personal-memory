@@ -23,6 +23,7 @@ import {
   type SlotResolution,
 } from "./index-slots.js";
 import {
+  catalogOutdated,
   dropCatalogTables,
   ensureCatalogIndices,
   manifestFor,
@@ -463,7 +464,7 @@ export async function syncIndex(
       if (opts.rebuild) await rm(LEXICAL_PATH, { force: true });
       await syncLexical(entries);
     } else {
-      if (opts.rebuild || catalogStale) await dropCatalogTables(db);
+      if (opts.rebuild || catalogStale || (await catalogOutdated(db, await readManifest(dir)))) await dropCatalogTables(db);
       await syncCatalogTables(db, entries, { root: ROOT });
       await ensureCatalogIndices(db);
       await writeManifest(dir, await manifestFor(db, await scanDirMtimes(listGraphStores(), ROOT), await readManifest(dir)));

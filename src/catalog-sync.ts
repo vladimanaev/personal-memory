@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promi
 import { existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import * as lancedb from "@lancedb/lancedb";
-import { CATALOG_VERSION, CatalogManifestSchema, MANIFEST_FILENAME, type CatalogManifest } from "./index-slots.js";
+import { CATALOG_VERSION, CatalogManifestSchema, MANIFEST_FILENAME, META_FILENAME, readIndexMetaSync, SlotMetaSchema, type CatalogManifest } from "./index-slots.js";
 import { chunkEntry, entrySearchText, groupEntries, hashEntry, parseEntry } from "./ingest.js";
 import { tokenize } from "./lexical.js";
 import { MemoryTypeSchema, packList, packSlugs, unpackList, type CatalogEntryRow, type CatalogFileRow, type MemoryEntry, type MemoryType } from "./schema.js";
@@ -145,6 +145,13 @@ export async function syncCatalogTables(
   opts: { root: string },
 ): Promise<{ added: number; removed: number; unchanged: number }> {
   let { entries: table, files } = await openCatalogTables(db);
+  // A files table without its entries table is what an interrupted rebuild
+  // leaves behind. Its rows are not tied to anything the diff below can see,
+  // so start both tables over together.
+  if (!table && files) {
+    await db.dropTable(FILES_TABLE);
+    files = null;
+  }
   const existing = new Map<string, { hash: string; graphs: string }>();
   if (table) {
     const rows = (await table.query().select(["id", "hash", "graphs"]).toArray()) as { id: string; hash: string; graphs: string }[];
@@ -199,9 +206,41 @@ export async function ensureCatalogIndices(db: lancedb.Connection): Promise<void
   }
 }
 
+/**
+ * Files first: an interruption then leaves an entries table whose outdated
+ * schema or manifest triggers the drop again, never an orphaned files table.
+ */
 export async function dropCatalogTables(db: lancedb.Connection): Promise<void> {
   const names = await db.tableNames();
-  for (const name of [ENTRIES_TABLE, FILES_TABLE]) if (names.includes(name)) await db.dropTable(name);
+  for (const name of [FILES_TABLE, ENTRIES_TABLE]) if (names.includes(name)) await db.dropTable(name);
+}
+
+/**
+ * Whether the catalog tables must be rebuilt before they can be read or
+ * appended to: the manifest names another catalog version, or the entries
+ * table lacks a column this version selects. The schema check is what keeps
+ * a missing or unreadable manifest from passing an old table off as current.
+ */
+export async function catalogOutdated(db: lancedb.Connection, manifest: CatalogManifest | null): Promise<boolean> {
+  const { entries } = await openCatalogTables(db);
+  if (!entries) return false;
+  if (manifest && manifest.catalogVersion !== CATALOG_VERSION) return true;
+  const have = new Set((await entries.schema()).fields.map((f) => f.name));
+  return [...META_COLUMNS, "lex"].some((c) => !have.has(c));
+}
+
+/**
+ * Record the current catalog version in a format-2 slot's meta.json after a
+ * read-side rebuild, so the next writer does not rebuild the catalog again.
+ * A missing or legacy meta is left alone — only a writer creates one.
+ */
+export async function recordCatalogVersion(dir: string): Promise<void> {
+  const meta = readIndexMetaSync(dir);
+  if (meta?.format !== 2 || meta.catalogVersion === CATALOG_VERSION) return;
+  const path = join(dir, META_FILENAME);
+  const tmp = `${path}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(SlotMetaSchema.parse({ ...meta, catalogVersion: CATALOG_VERSION }), null, 2)}\n`, "utf8");
+  await rename(tmp, path);
 }
 
 /**
