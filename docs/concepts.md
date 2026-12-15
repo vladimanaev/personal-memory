@@ -181,9 +181,12 @@ memory add --type todo --title "Send the readout next week" --replaces 2026-06-2
 memory add --type decision --title "Going with vendor A" --closes 2026-06-18-pick-vendor --body "…"
 ```
 
-- **Each id also lands in `follows`.** The CLI writes both, so timelines, chain
-  views and versions that predate these fields still see the link (and an
-  older version still reads a note after a todo as closing it).
+- **Each id also lands in `follows`.** The CLI writes both, so timelines and
+  chain views see the link, and so does a version that keeps unknown
+  frontmatter keys but doesn't know these fields (one with #58): it reads the
+  plain `follows` and applies the type rule (a note after a todo still closes
+  it). A version with neither this change nor #58 refuses the whole entry —
+  see the upgrade note below.
 - **A stated outcome wins.** The item's status becomes `resolved`, with
   `resolution` set to `done`, `dropped` or `carried-over` and `resolvedBy` the
   entry that holds the field — whatever the two types are. If several

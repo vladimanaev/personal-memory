@@ -66,8 +66,9 @@ const FrontmatterObject = z
      * set on the later entry that reports them: `closes` — the item was done;
      * `drops` — it was dropped or is no longer needed; `replaces` — it was
      * carried over to this entry. The CLI also writes each id into `follows`,
-     * so chain views and versions that predate these fields keep working. An
-     * explicit field wins over the type rule — see `buildChainIndex`.
+     * so chain views keep working, and so does a reader that keeps unknown
+     * keys without knowing these (a strict older reader refuses the entry).
+     * An explicit field wins over the type rule — see `buildChainIndex`.
      */
     closes: z.array(slug).optional(),
     drops: z.array(slug).optional(),
