@@ -181,3 +181,23 @@ test("unlink: removing an entry's last stated outcome reports what the type rule
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("add --update: an item with a stated outcome is not retyped out of the open types", { timeout: 300_000 }, () => {
+  const root = mkdtempSync(join(tmpdir(), "pm-cli-outcomes-retype-"));
+  try {
+    seedStore(root, [
+      { id: "2026-01-01-todo", date: "2026-01-01", type: "todo", title: "Ship it", body: "Ship the release." },
+      { id: "2026-01-05-shipped", date: "2026-01-05", type: "note", title: "Shipped", body: "Released.",
+        follows: ["2026-01-01-todo"], closes: ["2026-01-01-todo"] },
+    ]);
+    runInStore(root, `const s = await import(${STORE_MOD}); console.log(JSON.stringify(await s.syncIndex()));`);
+    refused(root, ["add", "--update", "2026-01-01-todo", "--type", "note", "--title", "Ship it", "--body", "Ship the release."],
+      /--type note: 2026-01-01-todo has a stated outcome \(done by 2026-01-05-shipped\)/);
+    assert.equal(frontmatter(root, "2026-01-01-todo").type, "todo", "the file was not rewritten");
+    // Between the open types is fine: a stated outcome still has an open item to point at.
+    cli(root, ["add", "--update", "2026-01-01-todo", "--type", "pending-decision", "--title", "Ship it", "--body", "Ship the release."]);
+    assert.equal(frontmatter(root, "2026-01-01-todo").type, "pending-decision");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -26,7 +26,7 @@ import {
 } from "./graphs.js";
 import { copyEntry, deleteGraph, moveEntry, removeEntry, syncGraphs } from "./membership.js";
 import { commitMemoryRepo } from "./memory-git.js";
-import { assertOneOutcome, buildChainIndex, chainAncestry, entryStatus, LINK_FIELDS, OPEN_TYPES, validateFollowsTargets, validateOutcomeTargets, type ChainAnnotation, type LinkField } from "./chains.js";
+import { assertOneOutcome, buildChainIndex, chainAncestry, entryStatus, LINK_FIELDS, OPEN_TYPES, resolutionFor, validateFollowsTargets, validateOutcomeTargets, type ChainAnnotation, type LinkField } from "./chains.js";
 import { applyChainLink, applyRetitle, applyTagEdit, dismissSlugSuggestion, removeChainLink, mergeSlugs, proposeSlugMerge, slugUsage, type SlugKind } from "./graph-maintenance.js";
 import { recall, type RecallReport } from "./recall.js";
 import { keywordPhrase } from "./recall-queries.js";
@@ -277,6 +277,19 @@ async function cmdAdd(argv: string[]) {
       // stdout, so sweeps that capture the CLI's output see it alongside the `↻ matches` line.
       console.log(`  ⚠ refreshing the open ${target.type} in place — if this capture reports its outcome, ` +
         `log a new entry with --follows ${target.id} (source id: ${distinct}) instead`);
+    }
+  }
+
+  // A stated outcome needs an open item to point at: an item another entry
+  // closes, drops or replaces can't be retyped out of the open types.
+  if (target && values.type && values.type !== target.type && !OPEN_TYPES.has(values.type as MemoryType)) {
+    const id = target.id;
+    const stating = (await catalog.referrers(id)).filter((r) => resolutionFor(r, id));
+    if (stating.length) {
+      throw new Error(
+        `--type ${values.type}: ${id} has a stated outcome (${stating.map((r) => `${resolutionFor(r, id)} by ${r.id}`).join(", ")}) — ` +
+          `only a todo or pending-decision can carry one; unlink it first (memory unlink <id> --follows ${id})`,
+      );
     }
   }
 
