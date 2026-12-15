@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MemoryEntry } from "./schema.js";
 import { sortGraphs } from "./schema.js";
-import { graphOfPath, storesUnder, validateContainment } from "./graphs.js";
+import { blockedRefs, graphOfPath, referencedIds, storesUnder, validateContainment } from "./graphs.js";
 import { hashEntry } from "./ingest.js";
 
 function tempRoot(withGraphs: string[] = []): string {
@@ -121,4 +121,13 @@ test("containment: unknown target ids are ignored (existence checked elsewhere)"
   assert.doesNotThrow(() =>
     validateContainment(new Map(), { id: "src", graphs: ["team-x"] }, ["ghost-id"]),
   );
+});
+
+test("referencedIds / blockedRefs: every link field counts, not only follows", () => {
+  const source = { follows: ["f"], closes: ["c"], drops: ["d"], replaces: ["r"], sources: ["s", "f"] };
+  assert.deepEqual(referencedIds(source), ["f", "c", "d", "r", "s"]);
+  // A hand-edited `closes` with no matching `follows` still blocks a copy into a graph missing its target.
+  const byId = byIdOf(entry({ id: "c", graphs: ["default"] }), entry({ id: "f", graphs: ["default", "team-x"] }));
+  assert.deepEqual(blockedRefs(byId, { closes: ["c"] }, "team-x"), ["c"]);
+  assert.deepEqual(blockedRefs(byId, { follows: ["f"], closes: ["c"] }, "default"), [], "the default graph is exempt");
 });

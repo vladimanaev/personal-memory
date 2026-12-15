@@ -11,7 +11,8 @@ import {
   type CopyDrift,
   type StaleVariant,
 } from "./ingest.js";
-import { ensureStore, invalidateStoreCache, requireGraph, storeFor, validateContainment } from "./graphs.js";
+import { ensureStore, invalidateStoreCache, referencedIds, requireGraph, storeFor, validateContainment } from "./graphs.js";
+import { linkTargets } from "./chains.js";
 import type { Catalog } from "./catalog.js";
 import { openCatalogForWrite, syncIndex } from "./store.js";
 import { commitMemoryRepo } from "./memory-git.js";
@@ -86,7 +87,7 @@ export async function copyEntry(opts: {
   if (entry.graphs.includes(to)) return { id: entry.id, to, changed: false };
 
   // Containment: everything this entry references must already be in `to`.
-  const refs = [...(entry.follows ?? []), ...(entry.sources ?? [])];
+  const refs = referencedIds(entry);
   const byId = new Map((await catalog.byIds(refs)).map((t) => [t.id, t]));
   const blockedBy = refs.filter((r) => {
     const t = byId.get(r);
@@ -151,7 +152,7 @@ export async function moveEntry(opts: { id: string; to: string }): Promise<MoveR
   }
 
   if (to !== DEFAULT_GRAPH) {
-    const refs = [...(entry.follows ?? []), ...(entry.sources ?? [])];
+    const refs = referencedIds(entry);
     const byId = new Map((await catalog.byIds(refs)).map((t) => [t.id, t]));
     const violators = refs.filter((r) => {
       const t = byId.get(r);
@@ -228,7 +229,7 @@ export async function removeEntry(id: string): Promise<RemoveResult> {
   if (referrers.length) {
     return { id, paths: [], graphs: target.graphs, blockedBy: sortedIds(referrers) };
   }
-  const followers = sortedIds(refs.filter((e) => e.follows?.includes(id)));
+  const followers = sortedIds(refs.filter((e) => linkTargets(e).includes(id)));
 
   for (const g of target.graphs) {
     await commitMemoryRepo(`Checkpoint before remove: ${id}`, storeFor(g).dir);
@@ -357,7 +358,7 @@ export async function syncGraphs(opts: { dryRun?: boolean } = {}): Promise<SyncG
   for (const e of entries) {
     for (const g of e.graphs) {
       if (g === DEFAULT_GRAPH) continue;
-      const refs = [...(e.follows ?? []), ...(e.sources ?? [])];
+      const refs = referencedIds(e);
       const bad = refs.filter((r) => {
         const t = byId.get(r);
         return t !== undefined && !t.graphs.includes(g);

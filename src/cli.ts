@@ -22,6 +22,7 @@ import {
   loadGraphManifest,
   requireGraph,
   validateContainment,
+  referencedIds,
 } from "./graphs.js";
 import { copyEntry, deleteGraph, moveEntry, removeEntry, syncGraphs } from "./membership.js";
 import { commitMemoryRepo } from "./memory-git.js";
@@ -391,7 +392,7 @@ async function cmdAdd(argv: string[]) {
 
   // --- containment guard: a shared-graph entry only references fellow members ---
   {
-    const refs = [...(fm.follows ?? []), ...(fm.sources ?? [])];
+    const refs = referencedIds(fm);
     const byId = new Map((await catalog.byIds(refs)).map((t) => [t.id, t]));
     validateContainment(byId, { id: fm.id, graphs }, refs);
   }

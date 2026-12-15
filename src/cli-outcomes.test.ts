@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import matter from "gray-matter";
@@ -134,6 +134,26 @@ test("add --closes/--drops/--replaces: file, status, open, list, guards, update,
 
     // --- entries written without the fields are untouched ---
     assert.deepEqual([readFileSync(fileOf(root, LEGACY), "utf8"), readFileSync(fileOf(root, LEGACY_NOTE), "utf8")], legacyBefore);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("hand-edited outcome fields: containment on copy", { timeout: 300_000 }, () => {
+  const root = mkdtempSync(join(tmpdir(), "pm-cli-outcomes-hand-"));
+  try {
+    seedStore(root, [
+      { id: "2026-01-01-private-todo", date: "2026-01-01", type: "todo", title: "Private todo", body: "Only in the default graph." },
+      { id: "2026-01-01-shared-anchor", date: "2026-01-01", type: "note", title: "Shared anchor", body: "Already shared.", graphs: ["default", "team-x"] },
+      // `closes` without the matching `follows` — written by hand, not by the CLI.
+      { id: "2026-01-05-closed-by-hand", date: "2026-01-05", type: "note", title: "Closed by hand", body: "Done.", closes: ["2026-01-01-private-todo"] },
+    ]);
+    runInStore(root, `const s = await import(${STORE_MOD}); console.log(JSON.stringify(await s.syncIndex()));`);
+
+    const copy = run(root, ["copy", "2026-01-05-closed-by-hand", "--to", "team-x"]);
+    assert.match(`${copy.stdout}${copy.stderr}`, /2026-01-01-private-todo/, "the copy names the private target it is blocked by");
+    assert.ok(!existsSync(join(root, "memory-graphs", "team-x", "entries", "2026", "01", "2026-01-05-closed-by-hand.md")),
+      "a closes-only reference to a private entry never reaches the shared graph");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
