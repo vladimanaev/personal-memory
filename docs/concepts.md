@@ -183,10 +183,10 @@ memory add --type decision --title "Going with vendor A" --closes 2026-06-18-pic
 
 - **Each id also lands in `follows`.** The CLI writes both, so timelines and
   chain views see the link, and so does a version that keeps unknown
-  frontmatter keys but doesn't know these fields (one with #58): it reads the
-  plain `follows` and applies the type rule (a note after a todo still closes
-  it). A version with neither this change nor #58 refuses the whole entry —
-  see the upgrade note below.
+  frontmatter keys but doesn't know these fields: it reads the plain `follows`
+  and applies the type rule (a note after a todo still closes it). A version
+  that neither knows these fields nor keeps unknown keys refuses the whole
+  entry — see the upgrade note below.
 - **A stated outcome wins.** The item's status becomes `resolved`, with
   `resolution` set to `done`, `dropped` or `carried-over` and `resolvedBy` the
   entry that holds the field — whatever the two types are. If several
@@ -217,11 +217,14 @@ memory add --type decision --title "Going with vendor A" --closes 2026-06-18-pic
 - States like "lapsed" or "not an action" are deliberately not here: they are
   a consumer's reading of an open item, not a fact the writer records.
 
-**Upgrade note.** The frontmatter schema is strict, so a version that predates
-these fields refuses an entry carrying them. Before any writer on a store —
+**Upgrade note.** A version that neither knows these fields nor keeps unknown
+frontmatter keys refuses an entry carrying them. Before any writer on a store —
 or on a shared graph that travels between people — starts writing them, every
 reader and writer should run a version that accepts them: one with these
-fields, or one that keeps unknown frontmatter keys.
+fields, or one that keeps unknown frontmatter keys. On a version that keeps
+unknown keys but doesn't know these fields, `unlink <id> --follows <x>` removes
+the `follows` but leaves `closes: [x]` (or `drops` / `replaces`), and a current
+version still reads `x` as settled. Unlink again from a current version.
 
 ## Retrieval
 

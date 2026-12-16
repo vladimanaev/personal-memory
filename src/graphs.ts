@@ -291,7 +291,8 @@ export async function writeGraphManifest(graph: GraphId, raw: string): Promise<s
 /**
  * Enforce the CONTAINMENT invariant: every non-private graph is fully
  * self-contained — an entry that is a member of graph g may only reference
- * (`follows` / `sources`) entries that are ALSO members of g, so a
+ * entries that are ALSO members of g, through any link field (`follows`,
+ * `sources`, `closes`, `drops`, `replaces`; see `referencedIds`), so a
  * handed-over store leaks nothing and dangles nothing. The private graph is
  * exempt (it is never handed over, and may reference anything). Ids missing
  * from `byId` are ignored here (existence is validated separately).
