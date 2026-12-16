@@ -111,9 +111,32 @@ const reserved = z.undefined({
 });
 
 /**
+ * YAML types an unquoted date or timestamp as a JS `Date`; written back, it
+ * would come out as a timestamp (or, through the entry cache, a quoted ISO
+ * string) that a newer version declaring the key as a date rejects. Known
+ * date keys undo that with `isoDate`. An unknown value gets the same here,
+ * where it is kept, so no Date reaches the entry cache or a rewrite: a
+ * top-level Date at UTC midnight (`closed_on: 2026-07-01`) becomes
+ * `YYYY-MM-DD`, any other Date (a timestamp, or one inside a list or map) its
+ * full ISO string. Other values are kept as read.
+ */
+function plainUnknown(v: unknown, top = true): unknown {
+  if (v instanceof Date) {
+    if (Number.isNaN(v.getTime())) return v;
+    const iso = v.toISOString();
+    return top && iso.endsWith("T00:00:00.000Z") ? iso.slice(0, 10) : iso;
+  }
+  if (Array.isArray(v)) return v.map((x) => plainUnknown(x, false));
+  if (v !== null && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plainUnknown(x, false)]));
+  }
+  return v;
+}
+
+/**
  * Known keys are validated as strictly as ever; a key this version does not
- * know is kept as read and written back by every rewrite, so a field added by
- * a newer version survives an older one.
+ * know is kept (dates as written, see `plainUnknown`) and written back by
+ * every rewrite, so a field added by a newer version survives an older one.
  */
 export const FrontmatterSchema = KnownFrontmatterSchema.extend({
   body: reserved,
@@ -123,7 +146,7 @@ export const FrontmatterSchema = KnownFrontmatterSchema.extend({
   graph: reserved,
   hash: reserved,
   variants: reserved,
-}).passthrough();
+}).catchall(z.unknown().transform((v) => plainUnknown(v)));
 
 export type Frontmatter = z.infer<typeof KnownFrontmatterSchema>;
 
@@ -134,7 +157,7 @@ export type Frontmatter = z.infer<typeof KnownFrontmatterSchema>;
  */
 export function unknownFrontmatter(data: object): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(data)) if (!(k in FrontmatterSchema.shape)) out[k] = v;
+  for (const [k, v] of Object.entries(data)) if (!Object.hasOwn(FrontmatterSchema.shape, k)) out[k] = v;
   return out;
 }
 

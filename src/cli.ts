@@ -888,6 +888,11 @@ async function cmdIndex(argv: string[]) {
   console.log(
     `✓ index synced — ${stats.added} (re)embedded, ${stats.removed} removed, ${stats.unchanged} unchanged`,
   );
+  // A key this version does not know is kept, so a typo (`folows`) no longer
+  // fails the load; name each one so it stays visible. A notice, never a failure.
+  for (const [k, n] of Object.entries(stats.unknownKeys).sort(([a], [b]) => a.localeCompare(b))) {
+    console.error(`kept unknown key '${k}' in ${n} entr${n === 1 ? "y" : "ies"}`);
+  }
   // The active slot is stats.slots[0]; the rest are the other built slots,
   // kept in step so a slot under evaluation never drifts from the source.
   for (const s of stats.slots.slice(1)) {

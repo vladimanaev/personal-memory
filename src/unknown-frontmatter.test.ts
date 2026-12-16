@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import matter from "gray-matter";
+import { z } from "zod";
 import { FrontmatterSchema, unknownFrontmatter } from "./schema.js";
 import { REPO, STORE_MOD, md, runInStore } from "./test-store.js";
 
@@ -61,6 +62,25 @@ test("schema: a key named like a derived entry field is refused, not kept", () =
     assert.equal(r.success, false, key);
     assert.match(r.error!.issues[0]!.message, /reserved/, key);
   }
+});
+
+test("schema: a YAML-typed date in an unknown key is kept as written, never as a Date", () => {
+  const parsed = FrontmatterSchema.parse({
+    ...BASE,
+    closed_on: new Date("2026-07-01T00:00:00Z"), // what YAML makes of `closed_on: 2026-07-01`
+    seen_at: new Date("2026-07-01T10:30:00Z"), // `seen_at: 2026-07-01T10:30:00Z`
+    history: [new Date("2026-06-01T00:00:00Z")],
+    review: { last: new Date("2026-06-15T00:00:00Z"), cadence: "quarterly" },
+  });
+  assert.equal(parsed["closed_on"], "2026-07-01");
+  assert.equal(parsed["seen_at"], "2026-07-01T10:30:00.000Z");
+  assert.deepEqual(parsed["history"], ["2026-06-01T00:00:00.000Z"]); // not top level: the full ISO string
+  assert.deepEqual(parsed["review"], { last: "2026-06-15T00:00:00.000Z", cadence: "quarterly" });
+  assert.equal(parsed.date, "2026-03-01", "known keys keep their own handling");
+});
+
+test("unknownFrontmatter: a key named like an Object.prototype member is unknown, not known", () => {
+  assert.deepEqual(unknownFrontmatter({ ...BASE, toString: "kept", constructor: "kept too" }), { toString: "kept", constructor: "kept too" });
 });
 
 test("unknownFrontmatter: leaves known and derived fields out", () => {
@@ -255,6 +275,118 @@ test("catalog slots and the UI load a store with unknown keys; the UI payload le
     assert.equal(note["ghost"], undefined);
     assert.deepEqual((note["chain"] as { next: string[] }).next, [DECISION], "chain is the derived annotation");
     assert.equal(data.entries.find((e) => e["id"] === DECISION)!["x_origin"], undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// --- YAML-typed unknown values, by hand (md() quotes every scalar, so YAML never types them) ----
+
+const DATED = "2026-03-04-vendor-dates";
+
+/** Written by hand: unquoted, so YAML types `closed_on` as a date and `seen_at` as a timestamp. */
+function seedDated(root: string): string {
+  const file = entryFile(root, "default", DATED);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(
+    file,
+    [
+      "---",
+      `id: ${DATED}`,
+      "date: 2026-03-04",
+      "type: todo",
+      "title: Vendor dates",
+      "people: []",
+      "teams: []",
+      "tags: [vendors]",
+      "closed_on: 2026-07-01",
+      "seen_at: 2026-07-01T10:30:00Z",
+      "toString: kept",
+      "---",
+      "",
+      "When the vendor window closed.",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  git(join(root, "memory"), "init", "-q");
+  git(join(root, "memory"), "add", "-A");
+  git(join(root, "memory"), "commit", "-q", "-m", "seed");
+  return file;
+}
+
+// What a newer version that declares the key as a date would do with it (this repo's `isoDate`).
+const NEWER = FrontmatterSchema.extend({
+  closed_on: z.preprocess(
+    (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : v),
+    z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be ISO YYYY-MM-DD"),
+  ),
+});
+
+function assertAsWritten(file: string, step: string): void {
+  const raw = readFileSync(file, "utf8");
+  assert.match(raw, /^closed_on: '?2026-07-01'?$/m, `${step}: the date comes back a date, never a timestamp\n${raw}`);
+  assert.match(raw, /^seen_at: '?2026-07-01T10:30:00(\.000)?Z'?$/m, `${step}: the timestamp comes back an ISO string\n${raw}`);
+  assert.match(raw, /^toString: kept$/m, `${step}: a key named like a prototype member is kept\n${raw}`);
+  const data = matter(raw).data;
+  const newer = NEWER.safeParse(data);
+  assert.ok(newer.success, `${step}: a newer version declaring closed_on as a date loads it: ${JSON.stringify(newer.error?.issues)}`);
+  assert.equal(newer.data["closed_on"], "2026-07-01");
+}
+
+test("an unquoted date and timestamp round-trip on a fresh-parse rewrite (tag)", { timeout: 300_000 }, () => {
+  const root = mkdtempSync(join(tmpdir(), "pm-unknown-fm-dates-"));
+  try {
+    const file = seedDated(root);
+    cli(root, ["tag", DATED, "--add", "q1"]); // re-reads the file
+    assert.match(readFileSync(file, "utf8"), /q1/);
+    assertAsWritten(file, "tag");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an unquoted date and timestamp round-trip through the entry cache (add --update, legacy slot)", { timeout: 300_000 }, () => {
+  const root = mkdtempSync(join(tmpdir(), "pm-unknown-fm-dates-cache-"));
+  try {
+    const file = seedDated(root);
+    const legacy = { MEMORY_INDEX_SLOT: "legacy" };
+    runInStore(root, `const s = await import(${STORE_MOD}); console.log(JSON.stringify(await s.syncIndex()));`, legacy);
+    const cache = readFileSync(join(root, ".index", "entries-cache.json"), "utf8");
+    assert.match(cache, /"closed_on":"2026-07-01"/, "the cache holds the date as written, not a Date");
+    cli(root, ["add", "--update", DATED, "--title", "Vendor dates", "--body", "The window closed."], legacy);
+    assert.match(readFileSync(file, "utf8"), /The window closed\./);
+    assertAsWritten(file, "add --update (legacy)");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a key named like a prototype member survives add --update", { timeout: 300_000 }, () => {
+  const root = mkdtempSync(join(tmpdir(), "pm-unknown-fm-proto-"));
+  try {
+    const file = seedDated(root);
+    cli(root, ["add", "--update", DATED, "--title", "Vendor dates", "--body", "Still kept."]);
+    assert.match(readFileSync(file, "utf8"), /^toString: kept$/m);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("index names each unknown key with its entry count on stderr, and still succeeds", { timeout: 300_000 }, () => {
+  const root = mkdtempSync(join(tmpdir(), "pm-unknown-fm-notice-"));
+  try {
+    write(entryFile(root, "default", NOTE), { id: NOTE, date: "2026-03-02", type: "note", title: "Vendor shortlist", folows: [PENDING] }, "Typo in a link.");
+    write(entryFile(root, "default", DECISION), { id: DECISION, date: "2026-03-03", type: "decision", title: "Vendor chosen", x_origin: "a" }, "We sign.");
+    write(entryFile(root, "default", PENDING), { id: PENDING, date: "2026-03-01", type: "pending-decision", title: "Pick a vendor", x_origin: "b" }, "Which?");
+    const r = spawnSync(process.execPath, ["--import", join(REPO, "node_modules", "tsx", "dist", "loader.mjs"), join(REPO, "src", "cli.ts"), "index"], {
+      cwd: root, env: ENV, encoding: "utf8",
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /index synced/);
+    assert.match(r.stderr, /^kept unknown key 'folows' in 1 entry$/m);
+    assert.match(r.stderr, /^kept unknown key 'x_origin' in 2 entries$/m);
+    assert.doesNotMatch(r.stdout, /kept unknown key/, "a notice goes to stderr only");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

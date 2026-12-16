@@ -46,6 +46,11 @@ slugs, and reusing an existing slug matters more than picking a pretty one —
 only to `todo` and `pending-decision` entries. A key this version does not know
 is kept as read and written back by every rewrite, so a field added by a newer
 version survives an older one; known keys are validated as strictly as ever.
+An unquoted date in such a key comes back as the same date (`2026-07-01`), a
+timestamp as its ISO string. YAML reads some other unquoted values before the
+store sees them (`0755` is the number 493), so quote those. `memory index` names
+every unknown key it kept, with its entry count, so a typo (`folows`) stays
+visible.
 
 Entries are append-only in spirit: you refresh one in place when the same
 source says more, and you log a *new* linked entry when the situation changes.
