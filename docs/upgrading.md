@@ -134,6 +134,20 @@ compare it with the same command afterwards:
 memory open --format json --limit 10000 > open-before.json
 ```
 
+## Stated outcomes: `closes`, `drops`, `replaces`
+
+Entries can now carry three optional link fields that state what happened to
+an earlier todo or pending decision (see
+[stated outcomes](concepts.md#stated-outcomes-closes-drops-replaces)).
+Nothing is migrated and existing entries read exactly as before.
+
+The one thing to sequence: a version that predates these fields refuses an
+entry that carries them. Upgrade every machine that reads or writes a store
+(including everyone sharing a graph) before anyone writes them.
+
+The catalog of a new-format index slot gains three columns. It is rebuilt from
+the Markdown on the first read or write after upgrading; vectors are kept.
+
 ## Vocabulary changes
 
 - The home graph is now named `default` (`--graph private` is now

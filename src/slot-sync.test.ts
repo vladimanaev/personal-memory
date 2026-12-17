@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO, STORE_MOD, md, runInStore, seedStore } from "./test-store.js";
+import { CATALOG_VERSION } from "./index-slots.js";
 
 /**
  * Writers keep EVERY built slot in sync, not just the active one, so a `next`
@@ -174,9 +175,9 @@ test("syncIndex: a catalog version bump rebuilds the catalog tables and keeps ev
     assert.ok(r.lex.includes("codeword"), `the rebuilt row carries the real tokens, got: ${r.lex}`);
     assert.equal(r.entries, 7, "every entry is back in the catalog");
     const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { catalogVersion: number };
-    assert.equal(meta.catalogVersion, 1, "meta.json records the current catalog version");
+    assert.equal(meta.catalogVersion, CATALOG_VERSION, "meta.json records the current catalog version");
     const manifest = JSON.parse(readFileSync(join(nextDir, "catalog-manifest.json"), "utf8")) as { catalogVersion: number; N: number };
-    assert.equal(manifest.catalogVersion, 1);
+    assert.equal(manifest.catalogVersion, CATALOG_VERSION);
     assert.equal(manifest.N, 7);
   } finally {
     rmSync(root, { recursive: true, force: true });

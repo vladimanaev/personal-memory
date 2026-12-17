@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { hasAnyEntryFile, loadAllEntries, hashEntry } from "./ingest.js";
 import { ensureLexical, bm25Scores, type LexicalIndex } from "./lexical.js";
 import { applyFilters, type Filterable, type SearchFilters } from "./ranking.js";
-import type { ChainSource } from "./chains.js";
+import { linkTargets, type ChainSource } from "./chains.js";
 import type { MemoryEntry, MemoryType } from "./schema.js";
 import { META_FILENAME, resolveIndexSlotDetailed, warnResolution } from "./index-slots.js";
 
@@ -49,6 +49,9 @@ export interface CatalogEntryMeta extends Filterable {
   paths: Record<string, string>;
   sources?: string[];
   follows?: string[];
+  closes?: string[];
+  drops?: string[];
+  replaces?: string[];
   source_ids?: string[];
 }
 
@@ -72,7 +75,7 @@ export interface Catalog {
   byIds(ids: string[]): Promise<CatalogEntryMeta[]>;
   /** Every entry that links (`follows`) or is linked to — the complete chain-index input. */
   linked(): Promise<ChainSource[]>;
-  /** Entries whose `follows` or `sources` name `id`. */
+  /** Entries whose `follows`, explicit link fields or `sources` name `id`. */
   referrers(id: string): Promise<CatalogEntryMeta[]>;
   bySourceIds(ids: string[]): Promise<CatalogEntryMeta[]>;
   count(): Promise<number>;
@@ -106,6 +109,21 @@ export function byChainId(a: { id: string }, b: { id: string }): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+/** The chain-index slice of an entry or meta; absent link fields stay absent. */
+export function chainSourceOf(e: ChainSource): ChainSource {
+  const { id, type, date, updated, follows, closes, drops, replaces } = e;
+  return {
+    id,
+    type,
+    date,
+    ...(updated ? { updated } : {}),
+    ...(follows ? { follows } : {}),
+    ...(closes ? { closes } : {}),
+    ...(drops ? { drops } : {}),
+    ...(replaces ? { replaces } : {}),
+  };
+}
+
 /**
  * `filter()` runs this over every entry the filters kept — the whole corpus
  * when there are none — so it is one object literal plus conditional
@@ -131,6 +149,9 @@ export function metaOf(e: MemoryEntry): CatalogEntryMeta {
   if (e.updated) m.updated = e.updated;
   if (e.sources) m.sources = e.sources;
   if (e.follows) m.follows = e.follows;
+  if (e.closes) m.closes = e.closes;
+  if (e.drops) m.drops = e.drops;
+  if (e.replaces) m.replaces = e.replaces;
   if (e.source_ids) m.source_ids = e.source_ids;
   return m;
 }
@@ -185,25 +206,20 @@ export class LegacyCatalog implements Catalog {
     const byId = await this.byId();
     const members = new Set<string>();
     for (const e of entries) {
-      if (!e.follows?.length) continue;
+      const targets = linkTargets(e);
+      if (!targets.length) continue;
       members.add(e.id);
-      for (const t of e.follows) if (byId.has(t)) members.add(t);
+      for (const t of targets) if (byId.has(t)) members.add(t);
     }
     return entries
       .filter((e) => members.has(e.id))
-      .map(({ id, type, date, updated, follows }) => ({
-        id,
-        type,
-        date,
-        ...(updated ? { updated } : {}),
-        ...(follows ? { follows } : {}),
-      }))
+      .map(chainSourceOf)
       .sort(byChainId);
   }
 
   async referrers(id: string): Promise<CatalogEntryMeta[]> {
     return (await this.entries())
-      .filter((e) => (e.follows?.includes(id) ?? false) || (e.sources?.includes(id) ?? false))
+      .filter((e) => linkTargets(e).includes(id) || (e.sources?.includes(id) ?? false))
       .map(metaOf);
   }
 

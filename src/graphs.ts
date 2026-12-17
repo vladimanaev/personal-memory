@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { promisify } from "node:util";
 import matter from "gray-matter";
+import { linkTargets } from "./chains.js";
 import {
   GraphManifestSchema,
   DEFAULT_GRAPH,
@@ -290,11 +291,24 @@ export async function writeGraphManifest(graph: GraphId, raw: string): Promise<s
 /**
  * Enforce the CONTAINMENT invariant: every non-private graph is fully
  * self-contained — an entry that is a member of graph g may only reference
- * (`follows` / `sources`) entries that are ALSO members of g, so a
+ * entries that are ALSO members of g, through any link field (`follows`,
+ * `sources`, `closes`, `drops`, `replaces`; see `referencedIds`), so a
  * handed-over store leaks nothing and dangles nothing. The private graph is
  * exempt (it is never handed over, and may reference anything). Ids missing
  * from `byId` are ignored here (existence is validated separately).
  */
+/** The fields through which an entry references other entries. */
+export type EntryRefs = Pick<MemoryEntry, "follows" | "closes" | "drops" | "replaces" | "sources">;
+
+/**
+ * Every entry id `source` references — its links (`follows` and the explicit
+ * outcome fields) and `sources`. Containment covers all of them: a `closes`
+ * without the matching `follows` (a hand edit) must not leak an id either.
+ */
+export function referencedIds(source: EntryRefs): string[] {
+  return [...new Set([...linkTargets(source), ...(source.sources ?? [])])];
+}
+
 /**
  * The ids `source` references that are NOT members of `graph` — the
  * containment pre-check, phrased as a question rather than an assertion.
@@ -304,11 +318,11 @@ export async function writeGraphManifest(graph: GraphId, raw: string): Promise<s
  */
 export function blockedRefs(
   byId: Map<string, Pick<MemoryEntry, "graphs">>,
-  source: { follows?: string[]; sources?: string[] },
+  source: EntryRefs,
   graph: string,
 ): string[] {
   if (graph === DEFAULT_GRAPH) return [];
-  return [...(source.follows ?? []), ...(source.sources ?? [])].filter((id) => {
+  return referencedIds(source).filter((id) => {
     const t = byId.get(id);
     return t !== undefined && !t.graphs.includes(graph);
   });

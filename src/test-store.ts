@@ -38,6 +38,9 @@ export interface SeedEntry {
   tags?: string[];
   sources?: string[];
   follows?: string[];
+  closes?: string[];
+  drops?: string[];
+  replaces?: string[];
   source_ids?: string[];
   /** Graph memberships; "default" is always the home. Shared copies are byte-identical. */
   graphs?: string[];
@@ -55,7 +58,8 @@ export const GOLDEN_ENTRIES: SeedEntry[] = [
 
 function entryFile(e: SeedEntry): string {
   return md(
-    { id: e.id, date: e.date, type: e.type, title: e.title, people: e.people ?? [], teams: e.teams ?? [], tags: e.tags ?? [], sources: e.sources, follows: e.follows, source_ids: e.source_ids },
+    { id: e.id, date: e.date, type: e.type, title: e.title, people: e.people ?? [], teams: e.teams ?? [], tags: e.tags ?? [], sources: e.sources, follows: e.follows,
+      closes: e.closes, drops: e.drops, replaces: e.replaces, source_ids: e.source_ids },
     e.body,
   );
 }

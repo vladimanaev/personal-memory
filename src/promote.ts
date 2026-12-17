@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { DEFAULT_GRAPH } from "./schema.js";
 import { INDEX_DIR } from "./ingest.js";
 import { openCatalog, type CatalogEntryMeta } from "./catalog.js";
+import { referencedIds } from "./graphs.js";
 
 /**
  * Promotion review state. Capture always lands in the DEFAULT graph; entries
@@ -110,7 +111,7 @@ export function promotionCandidates(
       type: e.type,
       title: e.title,
       path: e.path,
-      blockedBy: [...(e.follows ?? []), ...(e.sources ?? [])].filter((id) => {
+      blockedBy: referencedIds(e).filter((id) => {
         const t = byId.get(id);
         return t !== undefined && !t.graphs.includes(opts.graph);
       }),

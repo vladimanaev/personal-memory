@@ -16,6 +16,7 @@ memory add --title "..." --type <type> [--people a,b] [--teams x,y]
            [--source-ids slack:C123:1700000000.1,gmail:<thread-id>]
            [--connector raw-capture]
            [--follows <earlier-id,...>] [--due YYYY-MM-DD]
+           [--closes <id,...>] [--drops <id,...>] [--replaces <id,...>]
            [--update <id>] [--force-new] [--dup-threshold N]
            [--graph <name>]
 ```
@@ -104,6 +105,15 @@ validated at write time: targets must exist, must not be newer, and cycles are
 rejected. Settle an open matter by logging a new linked entry rather than
 rewriting the old one. See [timeline chains](concepts.md#timeline-chains).
 
+`add --closes|--drops|--replaces <id,…>` (also with `--update`) states what
+happened to earlier todos or pending decisions: done, dropped, or carried over
+to this entry. Each id is also written into `follows`, gets the same guards,
+and must be a todo or pending-decision. An item with a stated outcome can't be
+retyped out of the open types. `unlink` removes the stated outcome together
+with the link, and warns (`⚠`) when that changes the status of another item
+the entry still follows. See
+[stated outcomes](concepts.md#stated-outcomes-closes-drops-replaces).
+
 ## Due dates
 
 ```text
@@ -148,7 +158,8 @@ makes an incomplete answer an error rather than a warning.
 every graph and labels shared memberships `[<graph>,…]`.
 
 `memory open` lists unresolved todos and pending decisions that a new capture
-might settle — pass the confirmed ids to `--follows`. Items with a due date show
+might settle — pass the confirmed ids to `--closes`, `--drops` or `--replaces`
+(or `--follows` for a plain link). Items with a due date show
 it, flagged `⚠ overdue` once past; `--overdue` / `--no-due` narrow to those
 past due or without a date. `--format json` rows carry the entry's `tags` (`[]` when none).
 

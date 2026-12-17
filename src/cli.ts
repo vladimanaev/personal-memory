@@ -2,7 +2,8 @@
 import { parseArgs } from "node:util";
 import { dirname, relative } from "node:path";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { FrontmatterSchema, type Frontmatter } from "./schema.js";
+import matter from "gray-matter";
+import { FrontmatterSchema, unknownFrontmatter, type Frontmatter } from "./schema.js";
 import {
   makeId,
   writeEntry,
@@ -21,10 +22,11 @@ import {
   loadGraphManifest,
   requireGraph,
   validateContainment,
+  referencedIds,
 } from "./graphs.js";
 import { copyEntry, deleteGraph, moveEntry, removeEntry, syncGraphs } from "./membership.js";
 import { commitMemoryRepo } from "./memory-git.js";
-import { buildChainIndex, chainAncestry, entryStatus, OPEN_TYPES, validateFollowsTargets, type ChainAnnotation } from "./chains.js";
+import { assertOneOutcome, buildChainIndex, chainAncestry, entryStatus, LINK_FIELDS, OPEN_TYPES, resolutionFor, validateFollowsTargets, validateOutcomeTargets, type ChainAnnotation, type LinkField } from "./chains.js";
 import { applyChainLink, applyRetitle, applyTagEdit, dismissSlugSuggestion, removeChainLink, mergeSlugs, proposeSlugMerge, slugUsage, type SlugKind } from "./graph-maintenance.js";
 import { recall, type RecallReport } from "./recall.js";
 import { keywordPhrase } from "./recall-queries.js";
@@ -143,16 +145,17 @@ function chainStatusLines(
   }
   const status = chain?.status ?? (self.type === "pending-decision" || self.type === "todo" ? "open" : undefined);
   if (status) {
-    lines.push(`status: ${status === "resolved" && chain?.resolvedBy ? `resolved by ${chain.resolvedBy}` : status}`);
+    const word = chain?.resolution ?? status;
+    lines.push(`status: ${status === "resolved" && chain?.resolvedBy ? `${word} by ${chain.resolvedBy}` : status}`);
   }
   return lines;
 }
 
-/** ` [open]` / ` [resolved → id]` marker for pending-decision/todo listings. */
+/** ` [open]` / ` [resolved → id]` (or `[done → id]` etc. when stated) marker for pending-decision/todo listings. */
 function statusSuffix(e: Pick<MemoryEntry, "id" | "type">, chainIndex: Map<string, ChainAnnotation>): string {
   const s = entryStatus(e, chainIndex);
   if (!s) return "";
-  return s.status === "resolved" ? `  [resolved → ${s.resolvedBy ?? "?"}]` : "  [open]";
+  return s.status === "resolved" ? `  [${s.resolution ?? "resolved"} → ${s.resolvedBy ?? "?"}]` : "  [open]";
 }
 
 // ---------------- commands ----------------
@@ -175,6 +178,9 @@ async function cmdAdd(argv: string[]) {
       tags: { type: "string" },
       sources: { type: "string" },
       follows: { type: "string" },
+      closes: { type: "string" },
+      drops: { type: "string" },
+      replaces: { type: "string" },
       "source-ids": { type: "string" },
       connector: { type: "string" },
       body: { type: "string" },
@@ -198,6 +204,11 @@ async function cmdAdd(argv: string[]) {
   if (!body) throw new Error("provide --body or pipe the body via stdin");
 
   const sourceIds = list(values["source-ids"] as string).map(normalizeSourceId);
+  // Explicit outcomes for earlier open items; each id also lands in `follows`.
+  const outcomes: Record<LinkField, string[]> = { closes: [], drops: [], replaces: [] };
+  for (const field of Object.keys(LINK_FIELDS) as LinkField[]) outcomes[field] = list(values[field] as string);
+  assertOneOutcome(outcomes);
+  const requestedFollows = [...new Set([...list(values.follows as string), ...Object.values(outcomes).flat()])];
   const capturedConnectors = await resolveCapturedConnectors(sourceIds, list(values.connector as string));
   const uniq = (xs: string[]) => [...new Set(xs)];
   const requestedGraph: GraphId = values.graph ? requireGraph(values.graph) : DEFAULT_GRAPH;
@@ -255,7 +266,7 @@ async function cmdAdd(argv: string[]) {
     const matched = values.update ? undefined : sourceIds.find((s) => (target!.source_ids ?? []).includes(s));
     // Only Slack has a per-reply id to anchor an outcome on; other sources need their own message id.
     const distinct = matched?.startsWith("slack:") ? `${matched}:<reply_ts>` : "the outcome message's own id";
-    if ((values.type && values.type !== target.type) || list(values.follows as string).includes(target.id)) {
+    if ((values.type && values.type !== target.type) || requestedFollows.includes(target.id)) {
       throw new Error(
         `${matched ? `${matched} already anchors` : "--update targets"} the open ${target.type} ${target.id} — ` +
           `log the outcome as a new entry with --follows ${target.id}` +
@@ -266,6 +277,19 @@ async function cmdAdd(argv: string[]) {
       // stdout, so sweeps that capture the CLI's output see it alongside the `↻ matches` line.
       console.log(`  ⚠ refreshing the open ${target.type} in place — if this capture reports its outcome, ` +
         `log a new entry with --follows ${target.id} (source id: ${distinct}) instead`);
+    }
+  }
+
+  // A stated outcome needs an open item to point at: an item another entry
+  // closes, drops or replaces can't be retyped out of the open types.
+  if (target && values.type && values.type !== target.type && !OPEN_TYPES.has(values.type as MemoryType)) {
+    const id = target.id;
+    const stating = (await catalog.referrers(id)).filter((r) => resolutionFor(r, id));
+    if (stating.length) {
+      throw new Error(
+        `--type ${values.type}: ${id} has a stated outcome (${stating.map((r) => `${resolutionFor(r, id)} by ${r.id}`).join(", ")}) — ` +
+          `only a todo or pending-decision can carry one; unlink it first (memory unlink <id> --follows ${id})`,
+      );
     }
   }
 
@@ -287,7 +311,7 @@ async function cmdAdd(argv: string[]) {
     const minSim = values["dup-threshold"] ? Number(values["dup-threshold"]) : undefined;
     // An outcome naturally resembles the item it settles — its --follows targets aren't duplicates.
     // Likewise the entries a type-split capture sits beside — it is their sibling, not a copy.
-    const settles = new Set([...list(values.follows as string), ...(split?.matches.map((m) => m.id) ?? [])]);
+    const settles = new Set([...requestedFollows, ...(split?.matches.map((m) => m.id) ?? [])]);
     const similar = (await findSimilar(`${title}\n${body}`, minSim ? { minSim } : {})).filter((h) => !settles.has(h.id));
     if (similar.length > 0) {
       console.error("✗ this looks like a near-duplicate of:");
@@ -310,20 +334,31 @@ async function cmdAdd(argv: string[]) {
   }
 
   // --- timeline links: validate new targets against the store ---
-  const follows = list(values.follows as string);
+  const follows = requestedFollows;
   if (follows.length) {
-    const sourceId = target?.id ?? newId;
-    const sourceDate = target?.date ?? date;
+    const source = { id: target?.id ?? newId, date: target?.date ?? date };
     const ancestry = await chainAncestry((ids) => catalog.byIds(ids), follows);
-    validateFollowsTargets(ancestry, { id: sourceId, date: sourceDate }, follows);
+    // Explicit outcomes first, so a bad id is reported under the flag that named it.
+    validateOutcomeTargets(ancestry, source, outcomes);
+    validateFollowsTargets(ancestry, source, follows);
   }
-  const mergedFollows = uniq([...(target?.follows ?? []), ...follows]);
+  const mergedOutcomes: Partial<Record<LinkField, string[]>> = {};
+  for (const field of Object.keys(LINK_FIELDS) as LinkField[]) {
+    const ids = uniq([...(target?.[field] ?? []), ...outcomes[field]]);
+    if (ids.length) mergedOutcomes[field] = ids;
+  }
+  // An update may not give an item a second, different outcome.
+  assertOneOutcome(mergedOutcomes);
+  // Every outcome the entry keeps implies a follows — including ones a hand
+  // edit wrote without it.
+  const mergedFollows = uniq([...(target?.follows ?? []), ...follows, ...Object.values(mergedOutcomes).flat()]);
 
   // --- build the final frontmatter ---
   const mergedSourceIds = uniq([...(target?.source_ids ?? []), ...sourceIds]);
   const fm: Frontmatter = FrontmatterSchema.parse(
     target
       ? {
+          ...unknownFrontmatter(target), // keys this version does not know survive the refresh
           id: target.id,
           date: target.date, // immutable: first-seen / event date
           type: (values.type as string) || target.type,
@@ -333,6 +368,7 @@ async function cmdAdd(argv: string[]) {
           tags: uniq([...target.tags, ...list(values.tags as string)]),
           ...(target.sources ? { sources: target.sources } : {}),
           ...(mergedFollows.length ? { follows: mergedFollows } : {}),
+          ...mergedOutcomes,
           ...(mergedSourceIds.length ? { source_ids: mergedSourceIds } : {}),
           // An inherited due is dropped when the entry is retyped out of the open types; an explicit one errors below.
           ...((due ?? (OPEN_TYPES.has(((values.type as string) || target.type) as MemoryType) ? target.due : undefined))
@@ -349,6 +385,7 @@ async function cmdAdd(argv: string[]) {
           tags: list(values.tags as string),
           ...(values.sources ? { sources: list(values.sources as string) } : {}),
           ...(follows.length ? { follows } : {}),
+          ...mergedOutcomes,
           ...(sourceIds.length ? { source_ids: sourceIds } : {}),
           ...(due ? { due } : {}),
         },
@@ -370,7 +407,7 @@ async function cmdAdd(argv: string[]) {
 
   // --- containment guard: a shared-graph entry only references fellow members ---
   {
-    const refs = [...(fm.follows ?? []), ...(fm.sources ?? [])];
+    const refs = referencedIds(fm);
     const byId = new Map((await catalog.byIds(refs)).map((t) => [t.id, t]));
     validateContainment(byId, { id: fm.id, graphs }, refs);
   }
@@ -498,6 +535,10 @@ async function cmdUnlink(argv: string[]) {
   console.log(`✓ unlinked ${id} → no longer follows ${follows.join(", ")}` +
     (result.follows.length ? ` (still follows ${result.follows.join(", ")})` : ""));
   console.log(`  ${result.path}`);
+  for (const c of result.statusChanges ?? []) {
+    console.log(`  ⚠ ${c.id} is now ${c.after} (was ${c.before}) — ${id} states no outcome any more, so the type rule ` +
+      `applies to its plain follows; state one with add --update ${id} --closes|--drops|--replaces, or unlink ${c.id} too`);
+  }
 }
 
 async function cmdDue(argv: string[]) {
@@ -886,6 +927,11 @@ async function cmdIndex(argv: string[]) {
   console.log(
     `✓ index synced — ${stats.added} (re)embedded, ${stats.removed} removed, ${stats.unchanged} unchanged`,
   );
+  // A key this version does not know is kept, so a typo (`folows`) no longer
+  // fails the load; name each one so it stays visible. A notice, never a failure.
+  for (const [k, n] of Object.entries(stats.unknownKeys).sort(([a], [b]) => a.localeCompare(b))) {
+    console.error(`kept unknown key '${k}' in ${n} entr${n === 1 ? "y" : "ies"}`);
+  }
   // The active slot is stats.slots[0]; the rest are the other built slots,
   // kept in step so a slot under evaluation never drifts from the source.
   for (const s of stats.slots.slice(1)) {
@@ -1276,7 +1322,7 @@ async function cmdOpen(argv: string[]) {
     console.log(`    ${r.id}  (${r.path})`);
   }
   const of = sorted.length > shown.length ? ` of ${sorted.length}` : "";
-  console.log(`\n${shown.length}${of} open item${sorted.length === 1 ? "" : "s"} — confirm each, then settle with: memory add … --follows <id,…>`);
+  console.log(`\n${shown.length}${of} open item${sorted.length === 1 ? "" : "s"} — confirm each, then settle with: memory add … --closes|--drops|--replaces <id,…>`);
 }
 
 async function cmdPerson(argv: string[]) {
@@ -1376,7 +1422,7 @@ async function cmdDigest(argv: string[]) {
     `decisions, and what to watch next across the sources above._`,
   ].join("\n");
 
-  const fm = FrontmatterSchema.parse({
+  const fresh = FrontmatterSchema.parse({
     id,
     date: today(),
     type: "summary",
@@ -1386,6 +1432,9 @@ async function cmdDigest(argv: string[]) {
     tags: tag ? [tag] : [...new Set(raw.flatMap((e) => e.tags))],
     sources: raw.map((e) => e.id),
   });
+  // A re-run regenerates the summary in place; keys this version does not know survive it.
+  const prior = await readFile(entryPath(fresh, digestGraph), "utf8").catch(() => "");
+  const fm = prior ? FrontmatterSchema.parse({ ...unknownFrontmatter(matter(prior).data), ...fresh }) : fresh;
 
   if (digestGraph !== DEFAULT_GRAPH) await ensureStore(digestGraph);
   const path = await writeEntry(fm, body, digestGraph);
@@ -1987,6 +2036,11 @@ Usage:
                                  # --type or --update.
             [--connector raw-capture]  # extraction prompt/source used for capture bookkeeping
             [--follows <id,…>]   # timeline link: this entry develops/settles the listed earlier entries
+            [--closes <id,…>]    # earlier todo / pending-decision was DONE        → status: done by this entry
+            [--drops <id,…>]     # earlier todo / pending-decision was DROPPED     → status: dropped by this entry
+            [--replaces <id,…>]  # earlier todo / pending-decision CARRIED OVER to this entry → status: carried-over
+                                 # each id is also written into follows; an explicit field wins over the
+                                 # type rule. Older versions refuse these keys — upgrade every writer first.
             [--due YYYY-MM-DD]   # todo / pending-decision only: when it is due (infer from the content)
             [--update <id>]      # refresh a specific entry in place
             [--force-new]        # bypass the near-duplicate guard
@@ -1997,7 +2051,8 @@ Usage:
             # add timeline links to an existing entry (e.g. a decision settling a pending-decision)
             # containment is enforced: a shared-graph entry only references fellow members
   memory unlink <id> --follows <earlier-id,…>
-            # remove wrong timeline links (an outcome chained to an item it doesn't settle);
+            # remove wrong timeline links (an outcome chained to an item it doesn't settle),
+            # including any closes/drops/replaces naming the same ids;
             # the earlier entry shows [open] again unless something else follows it
   memory tag <id> [--add a,b] [--remove c] [--dry-run]
             # edit one entry's tags in place (every copy; title/body untouched); new tags are

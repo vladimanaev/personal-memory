@@ -1,16 +1,19 @@
 import { readFile } from "node:fs/promises";
 import matter from "gray-matter";
 import * as lancedb from "@lancedb/lancedb";
-import { byChainId, lexicalMode, type Catalog, type CatalogEntryMeta, type LexicalHit, type LexicalMode } from "./catalog.js";
-import { META_COLUMNS, likeLiteral, metaFromRow, openCatalogTables, readManifest, scanDirMtimes, sqlList, syncCatalogFromDisk } from "./catalog-sync.js";
+import { byChainId, chainSourceOf, lexicalMode, type Catalog, type CatalogEntryMeta, type LexicalHit, type LexicalMode } from "./catalog.js";
+import { META_COLUMNS, catalogOutdated, dropCatalogTables, likeLiteral, metaFromRow, openCatalogTables, readManifest, recordCatalogVersion, scanDirMtimes, sqlList, syncCatalogFromDisk } from "./catalog-sync.js";
 import { ROOT } from "./ingest.js";
 import { listGraphStores, type Store } from "./graphs.js";
 import { bm25Scores, buildLexicalFromTokens, tokenize, type LexicalIndex } from "./lexical.js";
 import { applyFilters, SLUG_RE, whereClause, type SearchFilters } from "./ranking.js";
-import type { ChainSource } from "./chains.js";
+import { linkTargets, type ChainSource } from "./chains.js";
 import { FrontmatterSchema, type CatalogEntryRow, type MemoryEntry } from "./schema.js";
 
 type MetaRow = Omit<CatalogEntryRow, "lex">;
+
+/** The columns holding links to earlier entries: `follows` and the explicit link fields. */
+const LINK_COLUMNS = ["follows", "closes", "drops", "replaces"] as const;
 
 /** Reads a new-format slot's `entries` table; bodies are read from disk only for hits. */
 export class LanceCatalog implements Catalog {
@@ -78,25 +81,17 @@ export class LanceCatalog implements Catalog {
   }
 
   async linked(): Promise<ChainSource[]> {
-    const linkers = this.metas(await this.rows("follows <> ''"));
-    const targets = [...new Set(linkers.flatMap((m) => m.follows ?? []))];
+    const linkers = this.metas(await this.rows(LINK_COLUMNS.map((c) => `${c} <> ''`).join(" OR ")));
+    const targets = [...new Set(linkers.flatMap(linkTargets))];
     const byId = new Map(linkers.map((m) => [m.id, m]));
     for (const t of await this.byIds(targets)) byId.set(t.id, t);
-    return [...byId.values()]
-      .map(({ id, type, date, updated, follows }) => ({
-        id,
-        type,
-        date,
-        ...(updated ? { updated } : {}),
-        ...(follows ? { follows } : {}),
-      }))
-      .sort(byChainId);
+    return [...byId.values()].map(chainSourceOf).sort(byChainId);
   }
 
   async referrers(id: string): Promise<CatalogEntryMeta[]> {
     if (!SLUG_RE.test(id)) return [];
-    const rows = await this.rows(`follows LIKE '%|${id}|%' OR sources LIKE '%|${id}|%'`);
-    return this.metas(rows).filter((m) => (m.follows?.includes(id) ?? false) || (m.sources?.includes(id) ?? false));
+    const rows = await this.rows([...LINK_COLUMNS, "sources"].map((c) => `${c} LIKE '%|${id}|%'`).join(" OR "));
+    return this.metas(rows).filter((m) => linkTargets(m).includes(id) || (m.sources?.includes(id) ?? false));
   }
 
   async bySourceIds(ids: string[]): Promise<CatalogEntryMeta[]> {
@@ -168,6 +163,14 @@ export class LanceCatalog implements Catalog {
    */
   async refresh(): Promise<{ refreshed: boolean }> {
     const manifest = await readManifest(this.dir);
+    // Tables written under another catalog version lack today's columns: a
+    // read must rebuild them (from the Markdown — vectors are untouched)
+    // before it can select from them.
+    const migrate = await catalogOutdated(this.db, manifest);
+    if (migrate) {
+      await dropCatalogTables(this.db);
+      this.table = null;
+    }
     let stale = !this.table || !manifest || process.env.MEMORY_SYNC === "strict";
     if (!stale && manifest) {
       const dirs = await scanDirMtimes(this.stores, this.root);
@@ -181,6 +184,7 @@ export class LanceCatalog implements Catalog {
     }
     if (!stale) return { refreshed: false };
     await syncCatalogFromDisk(this.db, this.dir, { root: this.root, stores: this.stores });
+    if (migrate) await recordCatalogVersion(this.dir);
     this.table = (await openCatalogTables(this.db)).entries;
     this.postings = null;
     if (process.env.MEMORY_QUIET !== "1") console.error(`↻ catalog refreshed (${this.slot})`);

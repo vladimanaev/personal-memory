@@ -23,6 +23,7 @@ import {
   type SlotResolution,
 } from "./index-slots.js";
 import {
+  catalogOutdated,
   dropCatalogTables,
   ensureCatalogIndices,
   manifestFor,
@@ -33,7 +34,7 @@ import {
   writeManifest,
 } from "./catalog-sync.js";
 import { openCatalog, type Catalog } from "./catalog.js";
-import { packSlugs, type GraphId, type MemoryEntry, type MemoryRecord } from "./schema.js";
+import { packSlugs, unknownFrontmatter, type GraphId, type MemoryEntry, type MemoryRecord } from "./schema.js";
 import { LEXICAL_PATH, syncLexical, tokenize } from "./lexical.js";
 import { buildChainIndex, type ChainAnnotation } from "./chains.js";
 import {
@@ -274,6 +275,19 @@ export interface SyncIndexResult {
   removed: number;
   unchanged: number;
   slots: SlotSyncStats[];
+  /**
+   * Each frontmatter key this version does not know, with the number of
+   * entries carrying it. Kept and written back, so a typo (`folows`) loads
+   * silently; `index` prints these so it stays visible.
+   */
+  unknownKeys: Record<string, number>;
+}
+
+/** How many loaded entries carry each frontmatter key this version does not know. */
+export function unknownKeyCounts(entries: MemoryEntry[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const e of entries) for (const k of Object.keys(unknownFrontmatter(e))) counts[k] = (counts[k] ?? 0) + 1;
+  return counts;
 }
 
 /**
@@ -450,7 +464,7 @@ export async function syncIndex(
       if (opts.rebuild) await rm(LEXICAL_PATH, { force: true });
       await syncLexical(entries);
     } else {
-      if (opts.rebuild || catalogStale) await dropCatalogTables(db);
+      if (opts.rebuild || catalogStale || (await catalogOutdated(db, await readManifest(dir)))) await dropCatalogTables(db);
       await syncCatalogTables(db, entries, { root: ROOT });
       await ensureCatalogIndices(db);
       await writeManifest(dir, await manifestFor(db, await scanDirMtimes(listGraphStores(), ROOT), await readManifest(dir)));
@@ -476,7 +490,7 @@ export async function syncIndex(
   if (active.source === "default" && active.format === 2 && !readActiveSync()) await writeActive({ slot: active.slot });
 
   const first = slots[0]!;
-  return { added: first.added, removed: first.removed, unchanged: first.unchanged, slots };
+  return { added: first.added, removed: first.removed, unchanged: first.unchanged, slots, unknownKeys: unknownKeyCounts(entries) };
 }
 
 /**

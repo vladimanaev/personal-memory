@@ -35,7 +35,7 @@ const slug = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]*$/, "must be a lower-kebab slug");
 
-export const FrontmatterSchema = z
+const FrontmatterObject = z
   .object({
     id: slug.describe("stable, date-prefixed slug, e.g. 2026-06-28-acme-kickoff"),
     date: isoDate,
@@ -61,6 +61,18 @@ export const FrontmatterSchema = z
      * several pending items).
      */
     follows: z.array(slug).optional(),
+    /**
+     * Explicit outcomes for EARLIER open items (`todo` / `pending-decision`),
+     * set on the later entry that reports them: `closes` — the item was done;
+     * `drops` — it was dropped or is no longer needed; `replaces` — it was
+     * carried over to this entry. The CLI also writes each id into `follows`,
+     * so chain views keep working, and so does a reader that keeps unknown
+     * keys without knowing these (a strict older reader refuses the entry).
+     * An explicit field wins over the type rule — see `buildChainIndex`.
+     */
+    closes: z.array(slug).optional(),
+    drops: z.array(slug).optional(),
+    replaces: z.array(slug).optional(),
     /**
      * Last-refresh date (ISO). `date` stays immutable (first-seen / event date);
      * `updated` records when a same-source re-capture last changed this entry.
@@ -99,10 +111,89 @@ export const FrontmatterSchema = z
         return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === s;
       }, "due must be a real calendar date")
       .optional(),
-  })
-  .strict();
+  });
 
-export type Frontmatter = z.infer<typeof FrontmatterSchema>;
+/** The frontmatter fields one by one, for validating a single value (a tag, a title). */
+export const FrontmatterFields = FrontmatterObject.shape;
+
+/**
+ * Names a loaded entry derives from where and how it is stored (`MemoryEntry`,
+ * `FileEntry`). A frontmatter key by one of these names would shadow the
+ * derived value, so it is refused rather than kept.
+ */
+const reserved = z.undefined({
+  errorMap: () => ({ message: "reserved: derived from where the entry is stored, never a frontmatter key" }),
+});
+const RESERVED_KEYS = {
+  body: reserved,
+  path: reserved,
+  paths: reserved,
+  graphs: reserved,
+  graph: reserved,
+  hash: reserved,
+  variants: reserved,
+};
+
+/**
+ * YAML types an unquoted date or timestamp as a JS `Date`; written back, it
+ * would come out as a timestamp (or, through the entry cache, a quoted ISO
+ * string) that a newer version declaring the key as a date rejects. Known
+ * date keys undo that with `isoDate`. An unknown value gets the same here,
+ * where it is kept, so no Date reaches the entry cache or a rewrite: a
+ * top-level Date at UTC midnight (`closed_on: 2026-07-01`) becomes
+ * `YYYY-MM-DD`, any other Date (a timestamp, or one inside a list or map) its
+ * full ISO string. Other values are kept as read.
+ */
+function plainUnknown(v: unknown, top = true): unknown {
+  if (v instanceof Date) {
+    if (Number.isNaN(v.getTime())) return v;
+    const iso = v.toISOString();
+    return top && iso.endsWith("T00:00:00.000Z") ? iso.slice(0, 10) : iso;
+  }
+  if (Array.isArray(v)) return v.map((x) => plainUnknown(x, false));
+  if (v !== null && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plainUnknown(x, false)]));
+  }
+  return v;
+}
+
+/**
+ * Known keys are validated as strictly as ever; a key this version does not
+ * know is kept (dates as written, see `plainUnknown`) and written back by
+ * every rewrite, so a field added by a newer version survives an older one.
+ */
+export const FrontmatterSchema = FrontmatterObject.extend(RESERVED_KEYS)
+  .catchall(z.unknown().transform((v) => plainUnknown(v)))
+  .superRefine((fm, ctx) => {
+    // One entry gives an earlier item one outcome: the same id in two of
+    // closes / drops / replaces would leave its status to field order.
+    const seen = new Map<string, string>();
+    for (const field of ["closes", "drops", "replaces"] as const) {
+      for (const id of fm[field] ?? []) {
+        const other = seen.get(id);
+        if (other && other !== field) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: `'${id}' is also in ${other}: one outcome per item` });
+        }
+        seen.set(id, field);
+      }
+    }
+  });
+
+export type Frontmatter = z.infer<typeof FrontmatterObject>;
+
+/**
+ * The frontmatter keys of `data` (raw frontmatter or a loaded entry) that this
+ * version does not know, as read: neither a field nor a reserved, derived
+ * name. Writers that rebuild frontmatter from known fields carry these over
+ * unchanged.
+ */
+export function unknownFrontmatter(data: object): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (!Object.hasOwn(FrontmatterFields, k) && !Object.hasOwn(RESERVED_KEYS, k)) out[k] = v;
+  }
+  return out;
+}
 
 /**
  * Connector file frontmatter — `connectors/<name>.md`. Each connected source
@@ -308,6 +399,9 @@ export interface CatalogEntryRow {
   tags: string;
   graphs: string;
   follows: string;
+  closes: string;
+  drops: string;
+  replaces: string;
   sources: string;
   source_ids: string;
   hash: string;

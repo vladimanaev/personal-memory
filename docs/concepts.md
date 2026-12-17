@@ -24,7 +24,7 @@ never touch an entry.
 
 ## Entries
 
-Each entry is Markdown with strict YAML frontmatter:
+Each entry is Markdown with validated YAML frontmatter:
 
 ```yaml
 id: 2026-06-28-acme-kickoff
@@ -43,7 +43,14 @@ due: 2026-07-03
 the same Slack thread or email idempotent. `people`, `teams` and `tags` are
 slugs, and reusing an existing slug matters more than picking a pretty one —
 `memory slugs list` shows the vocabulary in use. `due` is optional and applies
-only to `todo` and `pending-decision` entries.
+only to `todo` and `pending-decision` entries. A key this version does not know
+is kept as read and written back by every rewrite, so a field added by a newer
+version survives an older one; known keys are validated as strictly as ever.
+An unquoted date in such a key comes back as the same date (`2026-07-01`), a
+timestamp as its ISO string. YAML reads some other unquoted values before the
+store sees them (`0755` is the number 493), so quote those. `memory index` names
+every unknown key it kept, with its entry count, so a typo (`folows`) stays
+visible.
 
 Entries are append-only in spirit: you refresh one in place when the same
 source says more, and you log a *new* linked entry when the situation changes.
@@ -132,8 +139,9 @@ read time, so there is nothing to keep in sync:
 
 - Recall and query hits carry chain context. Stale members are annotated
   `⤷ superseded by: <id>`, still-current members with later additions get
-  `↳ extended by: <id>`, and pending decisions and todos report `status: open`
-  or `status: resolved by <id>` — in `--format json` too.
+  `↳ extended by: <id>`, and pending decisions and todos report `status: open`,
+  `status: resolved by <id>`, or a stated outcome such as `status: done by <id>`
+  — in `--format json` too.
 - Ranking gets a mild recency boost (at most +2%, decaying over roughly three
   months), so newer entries win near-ties without burying strong older matches.
 - A successor of the same type supersedes; a decision closing an open item
@@ -144,6 +152,8 @@ read time, so there is nothing to keep in sync:
   or pending item after it — and anything that follows only those — leaves it
   open. Its `resolvedBy` is that direct closer: in pending → note → decision
   it reports the note.
+- The writer can state the outcome instead of leaving it to the types (see
+  below). A stated outcome always wins.
 - `memory maintenance` reports **dangling links** — a `follows` pointing at an
   id that no longer exists — so a broken chain never goes unnoticed.
 - The UI shows each chained entry's full timeline in its detail panel, and the
@@ -152,6 +162,69 @@ read time, so there is nothing to keep in sync:
 ![Entry detail showing a timeline from pending-decision to the decision that settled it](assets/ui-chain.png)
 
 The practical effect: an old snapshot cannot masquerade as the current state.
+
+### Stated outcomes: `closes`, `drops`, `replaces`
+
+`follows` says two entries are related; it can't say whether a todo was done,
+dropped, or handed over. Three optional fields on the *later* entry say it,
+each a list of earlier `todo` or `pending-decision` ids:
+
+| Field | CLI | The earlier item | Its status |
+|---|---|---|---|
+| `closes` | `--closes <id,…>` | was done | `done` |
+| `drops` | `--drops <id,…>` | was dropped, or is no longer needed | `dropped` |
+| `replaces` | `--replaces <id,…>` | was carried over to this entry | `carried-over` |
+
+```bash
+memory add --type note --title "Done: send the readout" --closes 2026-06-20-send-readout --body "…"
+memory add --type todo --title "Send the readout next week" --replaces 2026-06-20-send-readout --body "…"
+memory add --type decision --title "Going with vendor A" --closes 2026-06-18-pick-vendor --body "…"
+```
+
+- **Each id also lands in `follows`.** The CLI writes both, so timelines and
+  chain views see the link, and so does a version that keeps unknown
+  frontmatter keys but doesn't know these fields: it reads the plain `follows`
+  and applies the type rule (a note after a todo still closes it). A version
+  that neither knows these fields nor keeps unknown keys refuses the whole
+  entry — see the upgrade note below.
+- **A stated outcome wins.** The item's status becomes `resolved`, with
+  `resolution` set to `done`, `dropped` or `carried-over` and `resolvedBy` the
+  entry that holds the field — whatever the two types are. If several
+  followers state one, the newest decides.
+- **A stating entry settles only what it names.** A follower that carries any
+  of the three fields does not also close its other plain `follows` targets
+  through the type rule; those are only extended.
+- **Entries with no stated outcome keep the type rule above.** Nothing is
+  migrated; `status: resolved` alone means "closed by inference".
+- **`carried-over` belongs to the old item.** The entry that `replaces` it is
+  a separate item with its own status (a new todo starts open).
+- `closes` and `drops` work on pending decisions too: a decision that settles
+  one should say `--closes`.
+- The write guards for `follows` apply to each field under its own flag:
+  targets must exist, must not be newer, and must not create a cycle. A
+  target must also be a todo or pending-decision, and one entry gives an item
+  one outcome: the same id in two fields is refused on `--update` too, and in
+  hand-written frontmatter it is invalid like any other schema error.
+- An item that has a stated outcome can't be retyped out of the open types
+  (`add --update <id> --type note` is refused; todo ↔ pending-decision is
+  fine).
+- Containment (copy, move, sync, the review queue) checks all three fields as
+  well as `follows` and `sources`.
+- `memory unlink <id> --follows <x>` removes a stated outcome for `x` along
+  with the link. If that leaves the entry with no stated outcome, its other
+  plain `follows` fall back to the type rule; `unlink` prints a `⚠` line for
+  any item whose status changes that way.
+- States like "lapsed" or "not an action" are deliberately not here: they are
+  a consumer's reading of an open item, not a fact the writer records.
+
+**Upgrade note.** A version that neither knows these fields nor keeps unknown
+frontmatter keys refuses an entry carrying them. Before any writer on a store —
+or on a shared graph that travels between people — starts writing them, every
+reader and writer should run a version that accepts them: one with these
+fields, or one that keeps unknown frontmatter keys. On a version that keeps
+unknown keys but doesn't know these fields, `unlink <id> --follows <x>` removes
+the `follows` but leaves `closes: [x]` (or `drops` / `replaces`), and a current
+version still reads `x` as settled. Unlink again from a current version.
 
 ## Retrieval
 
