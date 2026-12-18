@@ -1,7 +1,7 @@
 import { readFile, readdir, mkdir, writeFile, rename } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, relative } from "node:path";
-import matter from "gray-matter";
+import { readFrontmatter } from "./frontmatter.js";
 import { ConnectorSchema, type Connector } from "./schema.js";
 import { ROOT, INDEX_DIR, MEMORY_DIR } from "./ingest.js";
 
@@ -53,7 +53,7 @@ export function parseConnector(
   raw: string,
   expectedName: string,
 ): { fm: Connector; body: string } {
-  const { data, content } = matter(raw);
+  const { data, content } = readFrontmatter(raw);
   const parsed = ConnectorSchema.safeParse(data);
   if (!parsed.success) {
     throw new Error(

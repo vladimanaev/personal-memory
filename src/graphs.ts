@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { promisify } from "node:util";
 import matter from "gray-matter";
+import { readFrontmatter } from "./frontmatter.js";
 import { linkTargets } from "./chains.js";
 import {
   GraphManifestSchema,
@@ -253,7 +254,7 @@ export async function loadGraphManifest(
   if (!existsSync(store.manifestPath)) return null;
   const raw = await readFile(store.manifestPath, "utf8");
   try {
-    const { data, content } = matter(raw);
+    const { data, content } = readFrontmatter(raw);
     const parsed = GraphManifestSchema.safeParse(data);
     if (!parsed.success) {
       throw new Error(
@@ -273,7 +274,7 @@ export async function loadGraphManifest(
 export async function writeGraphManifest(graph: GraphId, raw: string): Promise<string> {
   const store = storeFor(graph);
   if (graph === DEFAULT_GRAPH) throw new Error("the private graph has no manifest");
-  const { data } = matter(raw);
+  const { data } = readFrontmatter(raw);
   const parsed = GraphManifestSchema.safeParse(data);
   if (!parsed.success) {
     throw new Error(

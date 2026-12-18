@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import matter from "gray-matter";
 import { z } from "zod";
 import { FrontmatterFields, FrontmatterSchema, unknownFrontmatter } from "./schema.js";
+import { readFrontmatter } from "./frontmatter.js";
 import { REPO, STORE_MOD, md, runInStore } from "./test-store.js";
 
 const ENV = {
@@ -64,19 +65,43 @@ test("schema: a key named like a derived entry field is refused, not kept", () =
   }
 });
 
-test("schema: a YAML-typed date in an unknown key is kept as written, never as a Date", () => {
-  const parsed = FrontmatterSchema.parse({
-    ...BASE,
-    closed_on: new Date("2026-07-01T00:00:00Z"), // what YAML makes of `closed_on: 2026-07-01`
-    seen_at: new Date("2026-07-01T10:30:00Z"), // `seen_at: 2026-07-01T10:30:00Z`
-    history: [new Date("2026-06-01T00:00:00Z")],
-    review: { last: new Date("2026-06-15T00:00:00Z"), cadence: "quarterly" },
+test("readFrontmatter: an unquoted date or timestamp stays the string it was written as, at any depth", () => {
+  const { data } = readFrontmatter(
+    [
+      "---",
+      "closed_on: 2026-07-01",
+      "seen_at: 2026-07-01T10:30:00Z",
+      "checked_at: 2026-07-01T00:00:00Z",
+      "due_dates: [2026-07-01, 2026-07-08]",
+      "review: {last: 2026-06-15, cadence: quarterly}",
+      "count: 3",
+      "ratio: 1.5",
+      "active: true",
+      "none: null",
+      "mode: 0755",
+      "---",
+      "Body.",
+    ].join("\n"),
+  );
+  assert.deepEqual(data, {
+    closed_on: "2026-07-01",
+    seen_at: "2026-07-01T10:30:00Z",
+    checked_at: "2026-07-01T00:00:00Z", // a midnight timestamp is not a bare date
+    due_dates: ["2026-07-01", "2026-07-08"],
+    review: { last: "2026-06-15", cadence: "quarterly" },
+    count: 3, ratio: 1.5, active: true, none: null, // typed as before
+    mode: 493, // YAML 1.1 octal, as before: quote such values
   });
-  assert.equal(parsed["closed_on"], "2026-07-01");
-  assert.equal(parsed["seen_at"], "2026-07-01T10:30:00.000Z");
-  assert.deepEqual(parsed["history"], ["2026-06-01T00:00:00.000Z"]); // not top level: the full ISO string
-  assert.deepEqual(parsed["review"], { last: "2026-06-15T00:00:00.000Z", cadence: "quarterly" });
-  assert.equal(parsed.date, "2026-03-01", "known keys keep their own handling");
+  assert.equal(FrontmatterSchema.parse({ ...BASE, date: data["closed_on"] }).date, "2026-07-01", "known dates take the string");
+});
+
+test("every frontmatter read goes through readFrontmatter", () => {
+  const parse = /(?<![\w.])matter(\.read)?\(/;
+  const offenders = readdirSync(join(REPO, "src"))
+    .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "frontmatter.ts" && f !== "test-store.ts")
+    .filter((f) => parse.test(readFileSync(join(REPO, "src", f), "utf8")));
+  assert.deepEqual(offenders, [], "parse frontmatter with readFrontmatter, never gray-matter's default schema");
+  assert.match(readFileSync(join(REPO, "scripts", "entry-title.cjs"), "utf8"), /CORE_SCHEMA/);
 });
 
 test("unknownFrontmatter: a key named like an Object.prototype member is unknown, not known", () => {
@@ -284,7 +309,7 @@ test("catalog slots and the UI load a store with unknown keys; the UI payload le
 
 const DATED = "2026-03-04-vendor-dates";
 
-/** Written by hand: unquoted, so YAML types `closed_on` as a date and `seen_at` as a timestamp. */
+/** Written by hand: unquoted dates and timestamps, top level and nested, that a timestamp-typing YAML parser would turn into Dates. */
 function seedDated(root: string): string {
   const file = entryFile(root, "default", DATED);
   mkdirSync(dirname(file), { recursive: true });
@@ -299,8 +324,14 @@ function seedDated(root: string): string {
       "people: []",
       "teams: []",
       "tags: [vendors]",
+      "due: 2026-07-10",
       "closed_on: 2026-07-01",
       "seen_at: 2026-07-01T10:30:00Z",
+      "checked_at: 2026-07-01T00:00:00Z",
+      "due_dates: [2026-07-01, 2026-07-08]",
+      "review:",
+      "  last: 2026-06-15",
+      "  cadence: quarterly",
       "toString: kept",
       "---",
       "",
@@ -315,23 +346,37 @@ function seedDated(root: string): string {
   return file;
 }
 
-// What a newer version that declares the key as a date would do with it (this repo's `isoDate`).
+// What a newer version that declares these keys would do with them (this repo's `isoDate`).
+const newerDate = z.preprocess(
+  (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : v),
+  z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be ISO YYYY-MM-DD"),
+);
 const NEWER = z.object(FrontmatterFields).passthrough().extend({
-  closed_on: z.preprocess(
-    (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : v),
-    z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be ISO YYYY-MM-DD"),
-  ),
+  closed_on: newerDate,
+  due_dates: z.array(newerDate),
+  review: z.object({ last: newerDate, cadence: z.string() }),
 });
 
 function assertAsWritten(file: string, step: string): void {
   const raw = readFileSync(file, "utf8");
   assert.match(raw, /^closed_on: '?2026-07-01'?$/m, `${step}: the date comes back a date, never a timestamp\n${raw}`);
-  assert.match(raw, /^seen_at: '?2026-07-01T10:30:00(\.000)?Z'?$/m, `${step}: the timestamp comes back an ISO string\n${raw}`);
+  assert.match(raw, /^seen_at: '?2026-07-01T10:30:00Z'?$/m, `${step}: the timestamp comes back as written\n${raw}`);
+  assert.match(raw, /^checked_at: '?2026-07-01T00:00:00Z'?$/m, `${step}: a midnight timestamp is not a bare date\n${raw}`);
+  assert.doesNotMatch(raw, /\.000Z/, `${step}: no date or timestamp is rewritten as a JS ISO string\n${raw}`);
   assert.match(raw, /^toString: kept$/m, `${step}: a key named like a prototype member is kept\n${raw}`);
-  const data = matter(raw).data;
-  const newer = NEWER.safeParse(data);
-  assert.ok(newer.success, `${step}: a newer version declaring closed_on as a date loads it: ${JSON.stringify(newer.error?.issues)}`);
-  assert.equal(newer.data["closed_on"], "2026-07-01");
+  const { data } = readFrontmatter(raw);
+  assert.deepEqual(data["due_dates"], ["2026-07-01", "2026-07-08"], `${step}: dates in a list keep their form`);
+  assert.deepEqual(data["review"], { last: "2026-06-15", cadence: "quarterly" }, `${step}: a date in a map keeps its form`);
+  const known = FrontmatterSchema.safeParse(data);
+  assert.ok(known.success, `${step}: the known date keys still load and validate: ${JSON.stringify(known.error?.issues)}`);
+  assert.equal(known.data["date"], "2026-03-04");
+  assert.equal(known.data["due"], "2026-07-10");
+  for (const read of [readFrontmatter(raw).data, matter(raw).data]) { // this version, and an older reader with timestamps
+    const newer = NEWER.safeParse(read);
+    assert.ok(newer.success, `${step}: a newer version declaring these keys loads them: ${JSON.stringify(newer.error?.issues)}`);
+    assert.equal(newer.data["closed_on"], "2026-07-01");
+    assert.deepEqual(newer.data["due_dates"], ["2026-07-01", "2026-07-08"]);
+  }
 }
 
 test("an unquoted date and timestamp round-trip on a fresh-parse rewrite (tag)", { timeout: 300_000 }, () => {
@@ -354,6 +399,8 @@ test("an unquoted date and timestamp round-trip through the entry cache (add --u
     runInStore(root, `const s = await import(${STORE_MOD}); console.log(JSON.stringify(await s.syncIndex()));`, legacy);
     const cache = readFileSync(join(root, ".index", "entries-cache.json"), "utf8");
     assert.match(cache, /"closed_on":"2026-07-01"/, "the cache holds the date as written, not a Date");
+    assert.match(cache, /"due_dates":\["2026-07-01","2026-07-08"\]/, "and the dates in a list");
+    assert.match(cache, /"checked_at":"2026-07-01T00:00:00Z"/, "and a timestamp as written");
     cli(root, ["add", "--update", DATED, "--title", "Vendor dates", "--body", "The window closed."], legacy);
     assert.match(readFileSync(file, "utf8"), /The window closed\./);
     assertAsWritten(file, "add --update (legacy)");

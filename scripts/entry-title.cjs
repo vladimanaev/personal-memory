@@ -17,9 +17,13 @@ const MAX_SUBJECT = 72;
 
 try {
   const matter = require("gray-matter");
+  // Read as src/frontmatter.ts reads: gray-matter's own js-yaml, without the
+  // timestamp type, so an unquoted date stays the string it was written as.
+  const yaml = require(require.resolve("js-yaml", { paths: [require("path").dirname(require.resolve("gray-matter"))] }));
+  const engines = { yaml: { parse: (s) => yaml.safeLoad(s, { schema: yaml.CORE_SCHEMA }), stringify: (d) => yaml.safeDump(d) } };
   const file = process.argv[2];
   if (file) {
-    const { data } = matter.read(file);
+    const { data } = matter.read(file, { engines });
     // Folded scalars carry newlines; a commit subject has to be a single line.
     const title = String((data && data.title) || "")
       .replace(/\s+/g, " ")
