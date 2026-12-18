@@ -3,6 +3,7 @@ import { readFile, readdir, mkdir, writeFile, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import matter from "gray-matter";
+import { readFrontmatter } from "./frontmatter.js";
 import {
   FrontmatterSchema,
   DEFAULT_GRAPH,
@@ -99,7 +100,7 @@ export interface FileEntry extends Frontmatter {
 /** Parse + validate one Markdown memory file. Throws with the path on bad data. */
 export async function parseEntry(path: string): Promise<FileEntry> {
   const raw = await readFile(path, "utf8");
-  const { data, content } = matter(raw);
+  const { data, content } = readFrontmatter(raw);
   const parsed = FrontmatterSchema.safeParse(data);
   if (!parsed.success) {
     throw new Error(
@@ -497,7 +498,7 @@ export async function writeEntryAll(
     // the frontmatter so tag merges and chain links still propagate, and keep
     // `variant_of_hash` at the home revision it was approved against, so a
     // changed home leaves the copy *stale* and the review queue re-proposes it.
-    const existing = matter(await readFile(path, "utf8"));
+    const existing = readFrontmatter(await readFile(path, "utf8"));
     await writeFile(
       path,
       matter.stringify(`\n${existing.content.trim()}\n`, { ...plainFm, variant_of_hash: declared }),
@@ -524,7 +525,7 @@ export async function readVariants(paths: Record<string, string>): Promise<Recor
   for (const [graph, path] of Object.entries(paths)) {
     if (graph === DEFAULT_GRAPH) continue;
     try {
-      const declared = matter(await readFile(path, "utf8")).data["variant_of_hash"];
+      const declared = readFrontmatter(await readFile(path, "utf8")).data["variant_of_hash"];
       if (typeof declared === "string" && declared) out[graph] = declared;
     } catch {
       // unreadable copy — `graphs sync` is the place that reports it

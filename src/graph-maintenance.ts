@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { relative, join } from "node:path";
-import matter from "gray-matter";
+import { readFrontmatter } from "./frontmatter.js";
 import { DEFAULT_GRAPH, FrontmatterFields, FrontmatterSchema, sortGraphs, type Frontmatter, type GraphId, type MemoryEntry } from "./schema.js";
 import { INDEX_DIR, ROOT, writeEntryAll } from "./ingest.js";
 import { storeFor, validateContainment } from "./graphs.js";
@@ -481,7 +481,7 @@ async function rewriteFrontmatter(
   afterCommit: boolean;
   audit?: GraphMaintenanceAudit;
 }> {
-  const parsed = matter(await readFile(entry.path, "utf8"));
+  const parsed = readFrontmatter(await readFile(entry.path, "utf8"));
   const data: Record<string, unknown> = { ...parsed.data, ...patch, updated: new Date().toISOString().slice(0, 10) };
   for (const k of Object.keys(data)) if (data[k] === undefined) delete data[k];
   const fm = FrontmatterSchema.parse(data) as Frontmatter;
@@ -647,7 +647,7 @@ async function writeFrontmatterMerge(entry: Pick<MemoryEntry, "path" | "paths">,
   // copy would stop announcing itself as a variant and `graphs sync` would
   // report a clean corpus over published private text.
   const raw = await readFile(entry.path, "utf8");
-  const parsed = matter(raw);
+  const parsed = readFrontmatter(raw);
   const field = FIELD_BY_KIND[kind];
   const data = { ...parsed.data } as Record<string, unknown>;
   const current = Array.isArray(data[field]) ? data[field].map(String) : [];

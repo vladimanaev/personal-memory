@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import matter from "gray-matter";
+import { readFrontmatter } from "./frontmatter.js";
 import { z } from "zod";
 import { MEMORY_DIR } from "./ingest.js";
 import { similarity } from "./graph-maintenance.js";
@@ -88,7 +89,7 @@ export async function loadPeopleProfiles(dir: string = peopleDir()): Promise<Per
   for (const name of names) {
     const path = join(dir, name);
     const raw = await readFile(path, "utf8");
-    const parsed = PersonProfileSchema.safeParse(matter(raw).data);
+    const parsed = PersonProfileSchema.safeParse(readFrontmatter(raw).data);
     if (!parsed.success) {
       throw new Error(
         `invalid people profile ${path}:\n` +

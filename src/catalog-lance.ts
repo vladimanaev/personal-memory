@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import matter from "gray-matter";
+import { readFrontmatter } from "./frontmatter.js";
 import * as lancedb from "@lancedb/lancedb";
 import { byChainId, chainSourceOf, lexicalMode, type Catalog, type CatalogEntryMeta, type LexicalHit, type LexicalMode } from "./catalog.js";
 import { META_COLUMNS, catalogOutdated, dropCatalogTables, likeLiteral, metaFromRow, openCatalogTables, readManifest, recordCatalogVersion, scanDirMtimes, sqlList, syncCatalogFromDisk } from "./catalog-sync.js";
@@ -113,7 +113,7 @@ export class LanceCatalog implements Catalog {
     return Promise.all(
       metas.map(async (m) => {
         const raw = await readFile(m.path, "utf8");
-        const { data, content } = matter(raw);
+        const { data, content } = readFrontmatter(raw);
         const fm = FrontmatterSchema.parse(data);
         return { ...fm, body: content.trim(), path: m.path, paths: m.paths, graphs: m.graphs };
       }),

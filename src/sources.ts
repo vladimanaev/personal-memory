@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
-import matter from "gray-matter";
+import { readFrontmatter } from "./frontmatter.js";
 import { SourceSchema, type Source } from "./schema.js";
 import { ROOT, MEMORY_DIR } from "./ingest.js";
 
@@ -43,7 +43,7 @@ export interface SourceFile {
  * on YAML/schema errors or a frontmatter `name` that doesn't match the file.
  */
 export function parseSource(raw: string, expectedName: string): { fm: Source; body: string } {
-  const { data, content } = matter(raw);
+  const { data, content } = readFrontmatter(raw);
   const parsed = SourceSchema.safeParse(data);
   if (!parsed.success) {
     throw new Error(
