@@ -111,7 +111,29 @@ const FrontmatterObject = z
         return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === s;
       }, "due must be a real calendar date")
       .optional(),
+    /**
+     * Who does an open `todo` / `pending-decision` (`owner`), who receives it
+     * (`owed_to`: a person, or a team), and who asked for it (`raised_by`).
+     * `unknown` says the role exists but nobody could tell who. The CLI keeps
+     * every named role in `people` (a team `owed_to` in `teams`), so person
+     * views, filters and `memory person` keep working, and an older reader
+     * that drops the role still sees the person.
+     */
+    owner: slug.optional(),
+    owed_to: slug.optional(),
+    raised_by: slug.optional(),
+    /** `low` marks a role the writer inferred rather than read; absent means as stated. */
+    owner_confidence: z.literal("low").optional(),
+    owed_to_confidence: z.literal("low").optional(),
+    raised_by_confidence: z.literal("low").optional(),
   });
+
+/** The role fields on an open item (#54), in the order the CLI and readers show them. */
+export const ROLE_FIELDS = ["owner", "owed_to", "raised_by"] as const;
+export type RoleField = (typeof ROLE_FIELDS)[number];
+/** A role whose holder is unknown; never added to `people`. */
+export const UNKNOWN_ROLE = "unknown";
+const ROLE_TYPES: readonly string[] = ["todo", "pending-decision"];
 
 /** The frontmatter fields one by one, for validating a single value (a tag, a title). */
 export const FrontmatterFields = FrontmatterObject.shape;
@@ -175,6 +197,15 @@ export const FrontmatterSchema = FrontmatterObject.extend(RESERVED_KEYS)
           ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: `'${id}' is also in ${other}: one outcome per item` });
         }
         seen.set(id, field);
+      }
+    }
+    // Roles belong to an open item, and a confidence to a role that is there.
+    for (const field of ROLE_FIELDS) {
+      if (fm[field] !== undefined && !ROLE_TYPES.includes(fm.type)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: `${field} applies only to todo / pending-decision entries` });
+      }
+      if (fm[`${field}_confidence`] !== undefined && fm[field] === undefined) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [`${field}_confidence`], message: `${field}_confidence needs ${field}` });
       }
     }
   });

@@ -11,6 +11,7 @@ import {
 import type { MemoryEntry } from "./schema.js";
 import type { ChainAnnotation } from "./chains.js";
 import { buildRecallQueries } from "./recall-queries.js";
+import { rolesOf, type Roles } from "./roles.js";
 import { knownPeople } from "./store.js";
 import { detectPeople, getAliasIndex } from "./people.js";
 
@@ -35,7 +36,7 @@ export interface RecallOptions {
   slot?: string;
 }
 
-export interface RecallHit {
+export interface RecallHit extends Roles {
   id: string;
   title: string;
   type: MemoryEntry["type"];
@@ -174,6 +175,7 @@ export async function recall(positionals: string[], opts: RecallOptions = {}): P
       ...(h.entry.sources?.length ? { sources: h.entry.sources } : {}),
       ...(h.entry.follows?.length ? { follows: h.entry.follows } : {}),
       ...(h.entry.source_ids?.length ? { source_ids: h.entry.source_ids } : {}),
+      ...rolesOf(h.entry),
       path: h.entry.path,
       relPath: relative(ROOT, h.entry.path),
       score: h.score,
