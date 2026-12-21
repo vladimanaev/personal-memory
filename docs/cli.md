@@ -43,6 +43,11 @@ by (date, id). This never-overwrite rule applies only when `--type` is given:
 an add without `--type` updates a single match in place and keeps its type, as
 before.
 
+An update never turns an entry into a `summary`, or a `summary` into anything
+else: the entry keeps its type and the command prints `↻ --type <X> ignored:
+<id> stays a <type>`. Summaries are stored in a folder of their own, and a
+second file under the same id would block every later capture.
+
 `--graph` files a new entry into a named graph **and nowhere else** — it leaves
 no copy in the default graph. It is reserved for an explicit request; captures
 otherwise land in the default graph and gain shared memberships through rules or
