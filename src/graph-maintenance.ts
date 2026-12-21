@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { relative, join } from "node:path";
 import matter from "gray-matter";
-import { DEFAULT_GRAPH, FrontmatterFields, FrontmatterSchema, sortGraphs, type Frontmatter, type GraphId, type MemoryEntry } from "./schema.js";
+import { DEFAULT_GRAPH, FrontmatterFields, FrontmatterSchema, ROLE_FIELDS, sortGraphs, type Frontmatter, type GraphId, type MemoryEntry } from "./schema.js";
 import { INDEX_DIR, ROOT, writeEntryAll } from "./ingest.js";
 import { storeFor, validateContainment } from "./graphs.js";
 import { chainSourceOf, type CatalogEntryMeta } from "./catalog.js";
@@ -652,6 +652,10 @@ async function writeFrontmatterMerge(entry: Pick<MemoryEntry, "path" | "paths">,
   const data = { ...parsed.data } as Record<string, unknown>;
   const current = Array.isArray(data[field]) ? data[field].map(String) : [];
   data[field] = [...new Set(current.map((slug) => (slug === from ? to : slug)))];
+  // A role names one of the entry's people (or, for owed_to, one of its teams):
+  // it follows the merge, so the two never disagree (#54).
+  const roles = kind === "person" ? ROLE_FIELDS : kind === "team" ? (["owed_to"] as const) : [];
+  for (const role of roles) if (data[role] === from) data[role] = to;
   const fm = FrontmatterSchema.parse(data) as Frontmatter;
   await writeEntryAll(fm, parsed.content, entry.paths);
 }

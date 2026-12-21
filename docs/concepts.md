@@ -226,6 +226,45 @@ unknown keys but doesn't know these fields, `unlink <id> --follows <x>` removes
 the `follows` but leaves `closes: [x]` (or `drops` / `replaces`), and a current
 version still reads `x` as settled. Unlink again from a current version.
 
+### Roles on an open item: `owner`, `owed_to`, `raised_by`
+
+`people` lists everyone involved in an entry. On a `todo` or
+`pending-decision`, three optional fields say who is who:
+
+| Field | CLI | Value |
+|---|---|---|
+| `owner` | `--owner <slug>` | who does it |
+| `owed_to` | `--owed-to <slug>` | who receives it: a person, or one of the entry's teams |
+| `raised_by` | `--raised-by <slug>` | who asked for it |
+
+```bash
+memory add --type todo --title "Send the readout" --owner ana-levi --owed-to boris-cohen --raised-by boris-cohen --body "…"
+memory list --owner ana-levi        # what Ana owes
+memory open --owed-to boris-cohen   # what is owed to Boris, still open
+```
+
+- `unknown` says the role exists but nobody could tell who. It is never added
+  to `people`.
+- **Every named role is also in `people`** (a team `owed_to` in `teams`): the
+  CLI adds it, so `memory person <slug>`, `--person` and everything else that
+  reads `people` keep working. A `slugs merge` of a person or team renames the
+  roles that name it.
+- `--owner-confidence low` (likewise `--owed-to-confidence`,
+  `--raised-by-confidence`) writes `owner_confidence: low` for a role the
+  writer inferred. Absent means as stated.
+- A role on any other type is refused, and an entry retyped out of the open
+  types drops the roles it had. `add --update` merges roles like the other
+  fields: a role given again replaces that role, and its confidence with it.
+- `open` (text and JSON) and recall show the roles. `list` shows them after
+  each row's path only with `--roles`, or with `--owner` / `--owed-to`, so
+  existing row parsers, which anchor on the path, keep working.
+- Entries without the fields read exactly as before; nothing is migrated.
+
+**Upgrade note.** As for the outcome fields above: a version that keeps unknown
+frontmatter keys keeps these too (and still sees every role holder in
+`people`); an older version refuses an entry carrying them. Upgrade every
+reader of a store or a shared graph before any writer starts writing them.
+
 ## Retrieval
 
 The index combines:

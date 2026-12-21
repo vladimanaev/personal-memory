@@ -44,15 +44,15 @@ const BASE = { id: "2026-03-01-a", date: "2026-03-01", type: "note", title: "A n
 // --- schema ------------------------------------------------------------------
 
 test("schema: an unknown key is accepted and kept as read, nested values included", () => {
-  const parsed = FrontmatterSchema.parse({ ...BASE, owner: "ana-levi", review: { cadence: "quarterly" } });
-  assert.equal(parsed["owner"], "ana-levi");
+  const parsed = FrontmatterSchema.parse({ ...BASE, steward: "ana-levi", review: { cadence: "quarterly" } });
+  assert.equal(parsed["steward"], "ana-levi");
   assert.deepEqual(parsed["review"], { cadence: "quarterly" });
-  assert.deepEqual(unknownFrontmatter(parsed), { owner: "ana-levi", review: { cadence: "quarterly" } });
+  assert.deepEqual(unknownFrontmatter(parsed), { steward: "ana-levi", review: { cadence: "quarterly" } });
 });
 
 test("schema: known keys stay strict — a wrong type or value on one still fails", () => {
   for (const bad of [{ tags: "vendors" }, { type: "memo" }, { due: "2026-13-01" }, { date: "March 1" }, { people: ["Ana Levi"] }, { title: "" }]) {
-    assert.equal(FrontmatterSchema.safeParse({ ...BASE, owner: "ana-levi", ...bad }).success, false, JSON.stringify(bad));
+    assert.equal(FrontmatterSchema.safeParse({ ...BASE, steward: "ana-levi", ...bad }).success, false, JSON.stringify(bad));
   }
 });
 
@@ -84,13 +84,13 @@ test("unknownFrontmatter: a key named like an Object.prototype member is unknown
 });
 
 test("unknownFrontmatter: leaves known and derived fields out", () => {
-  const entry = { ...BASE, people: [], teams: [], tags: [], body: "b", path: "/p", paths: {}, graphs: ["default"], variants: {}, owner: "x" };
-  assert.deepEqual(unknownFrontmatter(entry), { owner: "x" });
+  const entry = { ...BASE, people: [], teams: [], tags: [], body: "b", path: "/p", paths: {}, graphs: ["default"], variants: {}, steward: "x" };
+  assert.deepEqual(unknownFrontmatter(entry), { steward: "x" });
 });
 
 test("rewrites keep the order of known keys: schema order, unknown keys after them", () => {
-  const parsed = FrontmatterSchema.parse({ owner: "x", title: "T", id: "2026-03-01-a", type: "note", date: "2026-03-01", tags: [] });
-  assert.deepEqual(Object.keys(parsed), ["id", "date", "type", "title", "people", "teams", "tags", "owner"]);
+  const parsed = FrontmatterSchema.parse({ steward: "x", title: "T", id: "2026-03-01-a", type: "note", date: "2026-03-01", tags: [] });
+  assert.deepEqual(Object.keys(parsed), ["id", "date", "type", "title", "people", "teams", "tags", "steward"]);
 });
 
 // --- every rewrite path ---------------------------------------------------------
@@ -98,8 +98,8 @@ test("rewrites keep the order of known keys: schema order, unknown keys after th
 const PENDING = "2026-03-01-vendor-pending";
 const NOTE = "2026-03-02-vendor-note";
 const DECISION = "2026-03-03-vendor-decision";
-const PENDING_EXTRA = { owner: "ana-levi", review: { cadence: "quarterly" } };
-const NOTE_EXTRA = { owner: "boris-cohen" };
+const PENDING_EXTRA = { steward: "ana-levi", review: { cadence: "quarterly" } };
+const NOTE_EXTRA = { steward: "boris-cohen" };
 const DECISION_EXTRA = { x_origin: "newer-version" };
 
 function entryFile(root: string, graph: string, id: string, summary = false): string {
@@ -199,9 +199,9 @@ test("every rewrite path writes unknown frontmatter keys back unchanged", { time
     const summary = entryFile(root, "default", "summary-tag-vendors", true);
     cli(root, ["digest", "--tag", "vendors"]);
     const first = matter(readFileSync(summary, "utf8"));
-    writeFileSync(summary, matter.stringify(first.content, { ...first.data, owner: "ana-levi" }), "utf8");
+    writeFileSync(summary, matter.stringify(first.content, { ...first.data, steward: "ana-levi" }), "utf8");
     cli(root, ["digest", "--tag", "vendors"]);
-    assertKept(summary, { owner: "ana-levi" }, "digest re-run");
+    assertKept(summary, { steward: "ana-levi" }, "digest re-run");
 
     // An unknown key is content: changing its value is a change the index sees.
     const decision = entryFile(root, "default", DECISION);
@@ -216,12 +216,12 @@ test("every rewrite path writes unknown frontmatter keys back unchanged", { time
 test("a known key with a bad value still fails the store load, naming the file", { timeout: 120_000 }, () => {
   const root = mkdtempSync(join(tmpdir(), "pm-unknown-fm-bad-"));
   try {
-    write(entryFile(root, "default", PENDING), { id: PENDING, date: "2026-03-01", type: "pending-decision", title: "Pick a vendor", owner: "ana-levi", due: "2026-13-01" }, "Body.");
+    write(entryFile(root, "default", PENDING), { id: PENDING, date: "2026-03-01", type: "pending-decision", title: "Pick a vendor", steward: "ana-levi", due: "2026-13-01" }, "Body.");
     const r = run(root, ["index"]);
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, new RegExp(`Invalid frontmatter in memory/entries/2026/03/${PENDING}\\.md`));
     assert.match(r.stderr, /due: due must be a real calendar date/);
-    assert.doesNotMatch(r.stderr, /owner/);
+    assert.doesNotMatch(r.stderr, /steward/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -257,21 +257,21 @@ test("catalog slots and the UI load a store with unknown keys; the UI payload le
   const root = mkdtempSync(join(tmpdir(), "pm-unknown-fm-ui-"));
   try {
     // `chain` and `ghost` are fields the UI derives: an unknown key by those names must not pass for them.
-    write(entryFile(root, "default", NOTE), { id: NOTE, date: "2026-03-02", type: "note", title: "Vendor shortlist", people: [], teams: [], tags: ["vendors"], owner: "boris-cohen", chain: "not-an-annotation", ghost: true }, "Two vendors left.");
+    write(entryFile(root, "default", NOTE), { id: NOTE, date: "2026-03-02", type: "note", title: "Vendor shortlist", people: [], teams: [], tags: ["vendors"], steward: "boris-cohen", chain: "not-an-annotation", ghost: true }, "Two vendors left.");
     write(entryFile(root, "default", DECISION), { id: DECISION, date: "2026-03-03", type: "decision", title: "Vendor chosen", people: [], teams: [], tags: ["vendors"], follows: [NOTE], x_origin: "newer-version" }, "We sign.");
     runInStore(root, `const s = await import(${STORE_MOD}); console.log(JSON.stringify(await s.syncIndex()));`, { MEMORY_INDEX_SLOT: "legacy" });
     cli(root, ["index", "--build", "next"]);
     for (const slot of ["legacy", "next"]) {
       assert.match(cli(root, ["list"], { MEMORY_INDEX_SLOT: slot }), /Vendor shortlist/, `list on ${slot}`);
       const hydrated = runInStore(root, `const c = await import(${JSON.stringify(join(REPO, "src", "catalog.ts"))}); const cat = await c.openCatalog(); const es = await cat.hydrate(await cat.byIds([${JSON.stringify(NOTE)}])); console.log(JSON.stringify(es[0]));`, { MEMORY_INDEX_SLOT: slot }) as Record<string, unknown>;
-      assert.equal(hydrated["owner"], "boris-cohen", `hydrate keeps unknown keys on ${slot}`);
+      assert.equal(hydrated["steward"], "boris-cohen", `hydrate keeps unknown keys on ${slot}`);
     }
 
     const data = await withServer(root, { MEMORY_INDEX_SLOT: "next" }, async (base) =>
       (await (await fetch(`${base}/api/data`)).json()) as { entries: Record<string, unknown>[] });
     const note = data.entries.find((e) => e["id"] === NOTE)!;
     assert.ok(note, "/api/data lists the entry");
-    assert.equal(note["owner"], undefined);
+    assert.equal(note["steward"], undefined);
     assert.equal(note["ghost"], undefined);
     assert.deepEqual((note["chain"] as { next: string[] }).next, [DECISION], "chain is the derived annotation");
     assert.equal(data.entries.find((e) => e["id"] === DECISION)!["x_origin"], undefined);

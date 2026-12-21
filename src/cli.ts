@@ -4,6 +4,8 @@ import { dirname, relative } from "node:path";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import matter from "gray-matter";
 import { FrontmatterSchema, unknownFrontmatter, type Frontmatter } from "./schema.js";
+import { formatRoles, mergeRoles, parseRoleFlags, rolePeople, rolesOf, type Roles } from "./roles.js";
+import { UNKNOWN_ROLE } from "./schema.js";
 import {
   makeId,
   writeEntry,
@@ -31,7 +33,7 @@ import { applyChainLink, applyRetitle, applyTagEdit, dismissSlugSuggestion, remo
 import { recall, type RecallReport } from "./recall.js";
 import { keywordPhrase } from "./recall-queries.js";
 import { resolveIndexSlotDetailed } from "./index-slots.js";
-import { openCatalog } from "./catalog.js";
+import { openCatalog, type Catalog, type CatalogEntryMeta } from "./catalog.js";
 
 const rel = (p: string) => relative(ROOT, p);
 const list = (s?: string) =>
@@ -158,6 +160,53 @@ function statusSuffix(e: Pick<MemoryEntry, "id" | "type">, chainIndex: Map<strin
   return s.status === "resolved" ? `  [${s.resolution ?? "resolved"} → ${s.resolvedBy ?? "?"}]` : "  [open]";
 }
 
+/** A role filter's value: a slug, or `unknown`. */
+function roleFilterArg(v: unknown, flag: string): string | undefined {
+  if (v === undefined) return undefined;
+  const slug = String(v).trim();
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) throw new Error(`--${flag} must be a lower-kebab slug, or ${UNKNOWN_ROLE}`);
+  return slug;
+}
+
+/**
+ * The candidates for the role filters (#54). Roles live in the entry file, not
+ * the catalog (like `due`), so the candidates are read. A named `--owner` is
+ * also one of the entry's `people`, and a named `--owed-to` one of its
+ * `people` or `teams`, which narrows them first; only the open types hold a role.
+ */
+async function roleCandidates(catalog: Catalog, filters: SearchFilters, owner?: string, owedTo?: string): Promise<CatalogEntryMeta[]> {
+  let metas: CatalogEntryMeta[];
+  if (owner && owner !== UNKNOWN_ROLE && !filters.person) {
+    metas = await catalog.filter({ ...filters, person: owner });
+  } else if (!owner && owedTo && owedTo !== UNKNOWN_ROLE && !filters.person && !filters.team) {
+    const byId = new Map<string, CatalogEntryMeta>();
+    for (const m of [...(await catalog.filter({ ...filters, person: owedTo })), ...(await catalog.filter({ ...filters, team: owedTo }))]) {
+      byId.set(m.id, m);
+    }
+    metas = [...byId.values()];
+  } else {
+    metas = await catalog.filter(filters);
+  }
+  return metas.filter((m) => OPEN_TYPES.has(m.type));
+}
+
+/** Each entry's roles, read from its file; an unreadable file has none. */
+async function rolesFor(catalog: Catalog, metas: CatalogEntryMeta[]): Promise<Map<string, Roles>> {
+  const out = new Map<string, Roles>();
+  await Promise.all(metas.map(async (m) => {
+    try {
+      const [e] = await catalog.hydrate([m]);
+      if (e) out.set(m.id, rolesOf(e));
+    } catch {
+      // as `open` treats `due`: an unreadable file never fails the command
+    }
+  }));
+  return out;
+}
+
+const matchesRoles = (r: Roles | undefined, owner?: string, owedTo?: string): boolean =>
+  (owner === undefined || r?.owner === owner) && (owedTo === undefined || r?.owed_to === owedTo);
+
 // ---------------- commands ----------------
 
 /** "a decision", "an event": the indefinite article for an entry type in a message. */
@@ -190,11 +239,19 @@ async function cmdAdd(argv: string[]) {
       "dup-threshold": { type: "string" },
       graph: { type: "string" },
       due: { type: "string" },
+      owner: { type: "string" },
+      "owed-to": { type: "string" },
+      "raised-by": { type: "string" },
+      "owner-confidence": { type: "string" },
+      "owed-to-confidence": { type: "string" },
+      "raised-by-confidence": { type: "string" },
     },
     allowPositionals: false,
   });
 
   const date = (values.date as string) || today();
+  // Who does it, who receives it, who raised it (#54): checked now, merged once the type is known.
+  const roleFlags = parseRoleFlags(values);
   const due = values.due as string | undefined;
   if (due !== undefined && due.trim() === "") throw new Error("--due needs a date; use `memory due <id> none` to clear one");
   if (due !== undefined && !isRealDate(due)) throw new Error(`--due must be a real YYYY-MM-DD date, got '${due}'`);
@@ -353,6 +410,12 @@ async function cmdAdd(argv: string[]) {
   // edit wrote without it.
   const mergedFollows = uniq([...(target?.follows ?? []), ...follows, ...Object.values(mergedOutcomes).flat()]);
 
+  // --- roles: merged like the other fields; every named role is also a person on the entry ---
+  const finalType = (values.type as string) || target?.type || "note";
+  const roles = mergeRoles(roleFlags, target, finalType);
+  const finalTeams = target ? uniq([...target.teams, ...list(values.teams as string)]) : list(values.teams as string);
+  const addPeople = rolePeople(roles, finalTeams);
+
   // --- build the final frontmatter ---
   const mergedSourceIds = uniq([...(target?.source_ids ?? []), ...sourceIds]);
   const fm: Frontmatter = FrontmatterSchema.parse(
@@ -363,8 +426,8 @@ async function cmdAdd(argv: string[]) {
           date: target.date, // immutable: first-seen / event date
           type: (values.type as string) || target.type,
           title,
-          people: uniq([...target.people, ...list(values.people as string)]),
-          teams: uniq([...target.teams, ...list(values.teams as string)]),
+          people: uniq([...target.people, ...list(values.people as string), ...addPeople]),
+          teams: finalTeams,
           tags: uniq([...target.tags, ...list(values.tags as string)]),
           ...(target.sources ? { sources: target.sources } : {}),
           ...(mergedFollows.length ? { follows: mergedFollows } : {}),
@@ -373,6 +436,7 @@ async function cmdAdd(argv: string[]) {
           // An inherited due is dropped when the entry is retyped out of the open types; an explicit one errors below.
           ...((due ?? (OPEN_TYPES.has(((values.type as string) || target.type) as MemoryType) ? target.due : undefined))
             ? { due: due ?? target.due } : {}),
+          ...roles,
           updated: today(),
         }
       : {
@@ -380,14 +444,15 @@ async function cmdAdd(argv: string[]) {
           date,
           type: (values.type as string) || "note",
           title,
-          people: list(values.people as string),
-          teams: list(values.teams as string),
+          people: uniq([...list(values.people as string), ...addPeople]),
+          teams: finalTeams,
           tags: list(values.tags as string),
           ...(values.sources ? { sources: list(values.sources as string) } : {}),
           ...(follows.length ? { follows } : {}),
           ...mergedOutcomes,
           ...(sourceIds.length ? { source_ids: sourceIds } : {}),
           ...(due ? { due } : {}),
+          ...roles,
         },
   );
   if (fm.due && fm.type !== "todo" && fm.type !== "pending-decision") {
@@ -1000,6 +1065,7 @@ async function cmdQuery(argv: string[]) {
     const snippet = h.bestChunk.replace(/^#.*\n+/, "").replace(/\s+/g, " ").slice(0, 220);
     console.log(`\n● ${h.entry.title}  [${h.entry.type} · ${h.entry.date}]${graphSuffix(h.entry)}  (score ${h.score.toFixed(3)})`);
     if (h.entry.people.length) console.log(`  people: ${h.entry.people.join(", ")}`);
+    if (formatRoles(h.entry)) console.log(`  roles: ${formatRoles(h.entry)}`);
     if (h.entry.updated) console.log(`  updated: ${h.entry.updated}`);
     if (h.entry.type === "summary" && h.entry.sources?.length) {
       const shown = h.entry.sources.slice(0, 20);
@@ -1045,6 +1111,7 @@ function printRecallText(report: RecallReport, showQueries: boolean): void {
     const signals = h.reasons?.retrievalSignals.length ? ` via ${h.reasons.retrievalSignals.join("+")}` : "";
     console.log(`\n- ${h.title}  [${h.type} · ${h.date}]${graphSuffix(h)}  (score ${h.score.toFixed(3)}${signals})`);
     if (h.people.length) console.log(`  people: ${h.people.join(", ")}`);
+    if (formatRoles(h)) console.log(`  roles: ${formatRoles(h)}`);
     if (h.updated) console.log(`  updated: ${h.updated}`);
     if (h.type === "summary" && h.sources?.length) {
       const shown = h.sources.slice(0, 20);
@@ -1131,18 +1198,29 @@ async function cmdList(argv: string[]) {
       until: { type: "string" },
       graph: { type: "string" },
       limit: { type: "string" },
+      owner: { type: "string" },
+      "owed-to": { type: "string" },
+      roles: { type: "boolean" },
       "index-slot": { type: "string" },
     },
   });
   applyIndexSlotFlag(values);
+  const owner = roleFilterArg(values.owner, "owner");
+  const owedTo = roleFilterArg(values["owed-to"], "owed-to");
   const catalog = await openCatalog();
   const chainIndex = buildChainIndex(await catalog.linked());
-  const entries = (await catalog.filter(await filtersFrom(values))).sort(
-    (a, b) => b.date.localeCompare(a.date),
-  );
+  const filters = await filtersFrom(values);
+  let entries = owner || owedTo ? await roleCandidates(catalog, filters, owner, owedTo) : await catalog.filter(filters);
+  let roles = owner || owedTo ? await rolesFor(catalog, entries) : undefined;
+  if (roles) entries = entries.filter((e) => matchesRoles(roles!.get(e.id), owner, owedTo));
+  entries.sort((a, b) => b.date.localeCompare(a.date));
   const limit = values.limit ? Number(values.limit) : entries.length;
-  for (const e of entries.slice(0, limit)) {
-    console.log(`${e.date}  ${e.type.padEnd(11)} ${e.title}${statusSuffix(e, chainIndex)}${graphSuffix(e)}  (${rel(e.path)})`);
+  const shown = entries.slice(0, limit);
+  // Rows stay byte-identical unless roles are asked for: row parsers anchor on the path, so the roles follow it.
+  if (values.roles && !roles) roles = await rolesFor(catalog, shown.filter((e) => OPEN_TYPES.has(e.type)));
+  for (const e of shown) {
+    const r = roles ? formatRoles(roles.get(e.id) ?? {}) : "";
+    console.log(`${e.date}  ${e.type.padEnd(11)} ${e.title}${statusSuffix(e, chainIndex)}${graphSuffix(e)}  (${rel(e.path)})${r ? `  ${r}` : ""}`);
   }
   console.log(`\n${entries.length} entr${entries.length === 1 ? "y" : "ies"}`);
 }
@@ -1181,11 +1259,15 @@ async function cmdOpen(argv: string[]) {
       format: { type: "string" },
       overdue: { type: "boolean" },
       "no-due": { type: "boolean" },
+      owner: { type: "string" },
+      "owed-to": { type: "string" },
       "index-slot": { type: "string" },
     },
     allowPositionals: true,
   });
   applyIndexSlotFlag(values);
+  const owner = roleFilterArg(values.owner, "owner");
+  const owedTo = roleFilterArg(values["owed-to"], "owed-to");
   const format = ((values.format as string | undefined) ?? "text").toLowerCase();
   if (format !== "text" && format !== "json") throw new Error("--format must be one of: text, json");
   if (values.overdue && values["no-due"]) throw new Error("--overdue and --no-due are mutually exclusive");
@@ -1205,28 +1287,36 @@ async function cmdOpen(argv: string[]) {
   // --person/--graph/--since (or --overdue/--no-due) that hides the thread's
   // other open ask must not turn an ambiguous prefix into `exact` (which the
   // skills settle unattended).
-  const narrowed = Object.values(filters).some((v) => v !== undefined) || Boolean(values.overdue || values["no-due"]);
+  const narrowed = Object.values(filters).some((v) => v !== undefined) ||
+    Boolean(values.overdue || values["no-due"] || owner || owedTo);
   const everyOpen = prefixes.length > 0 && narrowed
     ? (await Promise.all(openTypes.map((type) => catalog.filter({ type })))).flat().filter(isOpen)
     : open;
-  // `due` lives in the entry file, not the catalog — read it for the (few) open items.
-  // An unreadable file just means "no due" for that entry; it never fails the command.
+  // `due` and the roles live in the entry file, not the catalog — read them for the (few) open items.
+  // An unreadable file just means "no due, no roles" for that entry; it never fails the command.
+  const rolesOfOpen = new Map<string, Roles>();
   const dueOf = new Map((await Promise.all(open.map(async (m) => {
-    try { const [e] = await catalog.hydrate([m]); return e?.due ? [[m.id, e.due] as const] : []; } catch { return []; }
+    try {
+      const [e] = await catalog.hydrate([m]);
+      if (e) rolesOfOpen.set(m.id, rolesOf(e));
+      return e?.due ? [[m.id, e.due] as const] : [];
+    } catch { return []; }
   }))).flat());
+  if (owner || owedTo) open = open.filter((e) => matchesRoles(rolesOfOpen.get(e.id), owner, owedTo));
   const now = localToday();
   if (values.overdue) open = open.filter((e) => (dueOf.get(e.id) ?? "9999") < now);
   if (values["no-due"]) open = open.filter((e) => !dueOf.has(e.id));
 
   type SourceEvidence = { id: string; scope: "exact" | "conversation" };
   type QueryEvidence = { rank: number; score: number; terms: string[] };
-  type Row = { id: string; type: string; date: string; title: string; people: string[]; tags: string[]; graphs: string[];
+  type Row = Roles & { id: string; type: string; date: string; title: string; people: string[]; tags: string[]; graphs: string[];
     source_ids: string[]; path: string; snippet?: string; due?: string; overdue?: boolean;
     evidence: { source?: SourceEvidence; query?: QueryEvidence }; confidence: "high" | "candidate" };
   const rows = new Map<string, Row>();
   const row = (e: (typeof open)[number]): Row => {
     const r = rows.get(e.id) ?? { id: e.id, type: e.type, date: e.date, title: e.title, people: e.people,
       tags: e.tags, graphs: e.graphs, source_ids: e.source_ids ?? [], path: rel(e.path), evidence: {}, confidence: "candidate",
+      ...(rolesOfOpen.get(e.id) ?? {}),
       ...(dueOf.has(e.id) ? { due: dueOf.get(e.id)!, overdue: dueOf.get(e.id)! < now } : {}) };
     rows.set(e.id, r);
     return r;
@@ -1320,6 +1410,7 @@ async function cmdOpen(argv: string[]) {
     const dueTag = r.due ? `  ${r.overdue ? "⚠ overdue" : "due"} ${r.due}` : "";
     console.log(`${r.date}  ${r.type.padEnd(16)} ${r.title}${graphSuffix(r)}${dueTag}  [${r.confidence}${ev ? `: ${ev}` : ""}]`);
     console.log(`    ${r.id}  (${r.path})`);
+    if (formatRoles(r)) console.log(`    ${formatRoles(r)}`);
   }
   const of = sorted.length > shown.length ? ` of ${sorted.length}` : "";
   console.log(`\n${shown.length}${of} open item${sorted.length === 1 ? "" : "s"} — confirm each, then settle with: memory add … --closes|--drops|--replaces <id,…>`);
@@ -2042,6 +2133,11 @@ Usage:
                                  # each id is also written into follows; an explicit field wins over the
                                  # type rule. Older versions refuse these keys — upgrade every writer first.
             [--due YYYY-MM-DD]   # todo / pending-decision only: when it is due (infer from the content)
+            [--owner <slug>] [--owed-to <slug>] [--raised-by <slug>]
+                                 # todo / pending-decision only: who does it, who receives it (a person or
+                                 # one of its teams), who asked for it; 'unknown' when nobody can tell.
+                                 # A named role is also added to people. [--owner-confidence low] (etc.)
+                                 # marks an inferred one; --update merges them like the other fields
             [--update <id>]      # refresh a specific entry in place
             [--force-new]        # bypass the near-duplicate guard
             [--dup-threshold N]  # cosine threshold for the guard (default 0.92)
@@ -2088,12 +2184,15 @@ Usage:
             # default: k=40, deep pools, complete-if-small (limit 200)
             # --graph <name> scopes to one graph's members; default searches ALL (shared memberships labeled)
             # --index-slot <name>: query another built index slot (A/B before \`index --activate\`); MEMORY_INDEX_SLOT=<name> does the same
-  memory list [--person|--type|--team|--tag|--since|--until|--graph|--limit]
+  memory list [--person|--type|--team|--tag|--since|--until|--graph|--limit] [--owner X] [--owed-to X] [--roles]
+            # --owner / --owed-to: open items by role (a slug, or unknown); --roles (or a role filter) adds the
+            # roles after each row's path, so rows stay unchanged for parsers that don't ask
   memory open ["<phrasing>" …] [--source <prefix,…>] [--person X] [--since DATE] [--graph G] [--limit N] [--format text|json]
             # unresolved todo / pending-decision entries a new capture may settle (pass confirmed ids to --follows);
             # --source: narrowest prefix first (slack:C1:<thread_ts> = exact; slack:D123 = whole conversation);
             # each row shows its evidence + confidence (high|candidate); --since/--until filter the OPEN item's date
             # [--overdue | --no-due]: only items past their due date / without one (for due-date backfill)
+            # [--owner X] [--owed-to X]: only items with that role (a slug, or unknown); rows show their roles
   memory due <id> <YYYY-MM-DD|none>   # set/clear an open todo / pending-decision's due date (all graph copies)
   memory person <slug> [--graph <name>]
   memory digest --person <slug> | --quarter <YYYY-Qn> | --tag <slug> [--graph <name>]
