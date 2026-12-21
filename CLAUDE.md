@@ -147,7 +147,8 @@ created <newid> (<type>)`, listing every match or the first five and `+N
 more`). The rule applies only with `--type`: without it, a single match is
 updated in place and keeps its type, and several same-type matches update the
 earliest by (date, id). Mixed-type matches without `--type` are an error (pass
-`--type` or `--update <id>`).
+`--type` or `--update <id>`). An update never turns an entry into a `summary` or
+back: it keeps its type and prints `↻ --type <X> ignored: …`.
 
 ## More detail
 

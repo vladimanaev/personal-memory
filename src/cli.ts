@@ -293,6 +293,13 @@ async function cmdAdd(argv: string[]) {
     }
   }
 
+  // Summaries live in summaries/, everything else in entries/, so an update that crossed between
+  // them would write a second file under the same id: the entry keeps its type.
+  if (target && values.type && values.type !== target.type && (values.type === "summary" || target.type === "summary")) {
+    console.log(`↻ --type ${values.type} ignored: ${target.id} stays ${typeWithArticle(target.type)}`);
+    values.type = target.type;
+  }
+
   // An update keeps the entry's own membership — a re-capture must never
   // silently relocate an entry between graphs. Reclassify explicitly instead.
   // A NEW capture always homes in the default graph, even when a graph was
