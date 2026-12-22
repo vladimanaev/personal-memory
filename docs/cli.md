@@ -127,6 +127,42 @@ real calendar date. `memory due` sets it on an existing todo / pending decision
 Retyping an entry out of those types drops its due date. A due
 date only flags an item as overdue; it never settles it.
 
+## Priority, deferral and dependencies
+
+```text
+memory add ... --type todo [--priority 0-4] [--defer-until YYYY-MM-DD]
+memory priority <id> <0-4|none>
+memory defer <id> <YYYY-MM-DD|none>
+memory delegate <id> <ref|none>
+memory link <id> --blocked-by a,b | --parent p
+memory unlink <id> --blocked-by a | --parent
+memory ready [--person X] [--tag T] [--team T] [--graph G] [--limit N] [--format text|json]
+```
+
+Five optional fields on `todo` and `pending-decision` entries:
+
+- `priority`: integer 0-4, 0 highest.
+- `defer_until`: a real calendar date. The item is deferred before that date and ready on it.
+- `blocked_by`: entry ids this item waits on.
+- `parent`: one entry id.
+- `delegated_to`: a single free reference (a name or ticket). It is not a board card. An agent-board card links to the entry from the card.
+
+They can be set on open types only and cleared from any entry, like `due`. Setters write every graph copy and commit every member store. `add --update` and retyping handle them like `due`: retyping out of the open types drops them. `--priority` and `--defer-until` on `add` are for values the user stated.
+
+`link` and `unlink` take one of `--follows`, `--blocked-by`, `--parent` at a time. `--parent` replaces any existing parent. `link --blocked-by` and `--parent` require each target to exist, be an open todo or pending decision, and not be the entry itself. A link that would create a cycle is refused. A target may be newer than the entry.
+
+`memory ready` lists open items that can be worked on now. An item is ready when it is open, not deferred, every `blocked_by` target is closed, and its parent chain is not blocked or deferred. A parent is not held by its open children. A blocked or deferred item is never ready, whatever its due date. Dangling or closed `blocked_by` targets do not block.
+
+Order: overdue first (oldest due first), then priority ascending (unset ranks as 2, shown as `-`), then due date (none last), then oldest `date`, then id.
+
+A hand-edited waits-on cycle makes its members block each other, so none shows as ready. `memory ready` lists every cycle after its rows (`⚠ cycle: …`), and `ready --format json` returns them in its `cycles` key (shape `{items, cycles}`).
+
+Closing a blocker works as usual: log a follower entry with `--closes`, `--drops` or `--replaces`. Its dependants become ready with no write to them.
+
+`memory open` hides deferred items by default. `--include-deferred` shows them, `--deferred` shows only them, `--priority N` matches one priority. Source and phrasing matching (`--source`, quoted phrasings) always sees deferred items, so a settle-by-source-id run never creates a duplicate.
+
+Shared graphs: copies keep all five fields, byte-identical to the home entry. `blocked_by` and `parent` are entry references, so containment applies: a shared copy cannot point at an entry that is not in that graph.
+
 ## Retrieval
 
 ```text
@@ -145,7 +181,7 @@ memory query "<question>" ["<alternate phrasing>" ...]
 memory list [--person|--type|--team|--tag|--since|--until|--graph|--limit]
 memory person <slug> [--graph <name>]
 memory open ["<phrasing>" ...] [--source <prefix,...>] [--person X] [--limit N]
-            [--overdue | --no-due]
+            [--overdue | --no-due] [--priority N] [--deferred | --include-deferred]
 ```
 
 Each quoted positional is a separate phrasing; all of them are fused into one
@@ -161,7 +197,7 @@ every graph and labels shared memberships `[<graph>,…]`.
 might settle — pass the confirmed ids to `--closes`, `--drops` or `--replaces`
 (or `--follows` for a plain link). Items with a due date show
 it, flagged `⚠ overdue` once past; `--overdue` / `--no-due` narrow to those
-past due or without a date. `--format json` rows carry the entry's `tags` (`[]` when none).
+past due or without a date. Rows also carry `priority`, `defer_until` and `blocked_by`. `--format json` rows carry the entry's `tags` (`[]` when none).
 
 ## Graphs
 
