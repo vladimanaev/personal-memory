@@ -27,11 +27,12 @@ import {
 import { copyEntry, deleteGraph, moveEntry, removeEntry, syncGraphs } from "./membership.js";
 import { commitMemoryRepo } from "./memory-git.js";
 import { assertOneOutcome, buildChainIndex, chainAncestry, entryStatus, LINK_FIELDS, OPEN_TYPES, resolutionFor, validateFollowsTargets, validateOutcomeTargets, type ChainAnnotation, type LinkField } from "./chains.js";
-import { applyChainLink, applyRetitle, applyTagEdit, dismissSlugSuggestion, removeChainLink, mergeSlugs, proposeSlugMerge, slugUsage, type SlugKind } from "./graph-maintenance.js";
+import { applyChainLink, applyDefer, applyDelegate, applyPriority, applyRetitle, applyTaskLink, loadOpenTasks, removeTaskLink, applyTagEdit, dismissSlugSuggestion, removeChainLink, mergeSlugs, proposeSlugMerge, slugUsage, type SlugKind } from "./graph-maintenance.js";
 import { recall, type RecallReport } from "./recall.js";
 import { keywordPhrase } from "./recall-queries.js";
 import { resolveIndexSlotDetailed } from "./index-slots.js";
 import { openCatalog } from "./catalog.js";
+import { compareReady, findCycles, readiness, waitsOn, PRIORITY_MAX, PRIORITY_MIN, type Readiness, type TaskFields } from "./tasks.js";
 
 const rel = (p: string) => relative(ROOT, p);
 const list = (s?: string) =>
@@ -47,6 +48,18 @@ const isRealDate = (s: string) => {
   const t = new Date(`${s}T00:00:00Z`);
   return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === s;
 };
+
+/** `0`-`4` as a number; anything else throws naming `label`. */
+const parsePriority = (s: string, label: string): number => {
+  const n = Number(s);
+  if (s.trim() === "" || !Number.isInteger(n) || n < PRIORITY_MIN || n > PRIORITY_MAX) {
+    throw new Error(`${label} must be an integer ${PRIORITY_MIN}-${PRIORITY_MAX} (0 = highest), got '${s}'`);
+  }
+  return n;
+};
+/** Drop `undefined` values: a frontmatter object must not carry the key at all. */
+const defined = <T extends Record<string, unknown>>(o: T): Partial<T> =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 
 async function readStdin(): Promise<string> {
   if (process.stdin.isTTY) return "";
@@ -190,6 +203,8 @@ async function cmdAdd(argv: string[]) {
       "dup-threshold": { type: "string" },
       graph: { type: "string" },
       due: { type: "string" },
+      priority: { type: "string" },
+      "defer-until": { type: "string" },
     },
     allowPositionals: false,
   });
@@ -198,6 +213,10 @@ async function cmdAdd(argv: string[]) {
   const due = values.due as string | undefined;
   if (due !== undefined && due.trim() === "") throw new Error("--due needs a date; use `memory due <id> none` to clear one");
   if (due !== undefined && !isRealDate(due)) throw new Error(`--due must be a real YYYY-MM-DD date, got '${due}'`);
+  const priority = values.priority === undefined ? undefined : parsePriority(values.priority as string, "--priority");
+  const deferUntil = values["defer-until"] as string | undefined;
+  if (deferUntil !== undefined && deferUntil.trim() === "") throw new Error("--defer-until needs a date; use `memory defer <id> none` to clear one");
+  if (deferUntil !== undefined && !isRealDate(deferUntil)) throw new Error(`--defer-until must be a real YYYY-MM-DD date, got '${deferUntil}'`);
   const title = values.title as string;
   if (!title) throw new Error("--title is required");
   const body = (values.body as string) || (await readStdin());
@@ -373,6 +392,18 @@ async function cmdAdd(argv: string[]) {
           // An inherited due is dropped when the entry is retyped out of the open types; an explicit one errors below.
           ...((due ?? (OPEN_TYPES.has(((values.type as string) || target.type) as MemoryType) ? target.due : undefined))
             ? { due: due ?? target.due } : {}),
+          // The task fields travel exactly like `due`: inherited while the result is an open type, dropped when
+          // it is retyped out, an explicit flag overriding. (They are known keys, so `unknownFrontmatter`
+          // above no longer carries them — without this they would be lost on every refresh.)
+          ...defined(OPEN_TYPES.has(((values.type as string) || target.type) as MemoryType)
+            ? {
+                priority: priority ?? target.priority,
+                defer_until: deferUntil ?? target.defer_until,
+                blocked_by: target.blocked_by,
+                parent: target.parent,
+                delegated_to: target.delegated_to,
+              }
+            : {}),
           updated: today(),
         }
       : {
@@ -388,10 +419,16 @@ async function cmdAdd(argv: string[]) {
           ...mergedOutcomes,
           ...(sourceIds.length ? { source_ids: sourceIds } : {}),
           ...(due ? { due } : {}),
+          ...defined({ priority, defer_until: deferUntil }),
         },
   );
   if (fm.due && fm.type !== "todo" && fm.type !== "pending-decision") {
     throw new Error(`--due applies only to todo / pending-decision entries (this one is a ${fm.type})`);
+  }
+  for (const [flag, given] of [["--priority", priority !== undefined], ["--defer-until", deferUntil !== undefined]] as const) {
+    if (given && !OPEN_TYPES.has(fm.type)) {
+      throw new Error(`${flag} applies only to todo / pending-decision entries (this one is a ${fm.type})`);
+    }
   }
 
   // --- a brand-new id must be unique across ALL stores (chains/index/move key by id) ---
@@ -496,13 +533,40 @@ async function cmdAdd(argv: string[]) {
   }
 }
 
+/** Which of the mutually exclusive link families a `link` / `unlink` call names. */
+function linkFamily(values: Record<string, unknown>, verb: "link" | "unlink"): "follows" | "blocked_by" | "parent" {
+  const given = (["follows", "blocked-by", "parent"] as const).filter((f) => values[f] !== undefined);
+  if (given.length !== 1) {
+    throw new Error(verb === "link"
+      ? "usage: memory link <id> --follows <earlier-id,…> | --blocked-by <id,…> | --parent <id>  (one at a time)"
+      : "usage: memory unlink <id> --follows <earlier-id,…> | --blocked-by <id,…> | --parent  (one at a time)");
+  }
+  return given[0] === "blocked-by" ? "blocked_by" : given[0]!;
+}
+
 async function cmdLink(argv: string[]) {
   const { values, positionals } = parseArgs({
     args: argv,
-    options: { follows: { type: "string" } },
+    options: { follows: { type: "string" }, "blocked-by": { type: "string" }, parent: { type: "string" } },
     allowPositionals: true,
   });
   const id = positionals[0];
+  const family = linkFamily(values, "link");
+  if (family !== "follows") {
+    const targets = list((family === "parent" ? values.parent : values["blocked-by"]) as string);
+    if (!id || positionals.length !== 1 || targets.length === 0) {
+      throw new Error(`usage: memory link <id> ${family === "parent" ? "--parent <id>" : "--blocked-by <id,…>"}`);
+    }
+    const result = await applyTaskLink({ id, field: family, targets });
+    const what = family === "parent" ? `under ${result.value[0]}` : `blocked by ${result.value.join(", ")}`;
+    if (!result.changed) {
+      console.log(`✓ unchanged ${id} (already ${what})`);
+      return;
+    }
+    console.log(`✓ linked ${id} → ${what}`);
+    console.log(`  ${result.path}`);
+    return;
+  }
   const follows = list(values.follows as string);
   if (!id || positionals.length !== 1 || follows.length === 0) {
     throw new Error("usage: memory link <id> --follows <earlier-id,…>");
@@ -523,10 +587,31 @@ async function cmdLink(argv: string[]) {
 async function cmdUnlink(argv: string[]) {
   const { values, positionals } = parseArgs({
     args: argv,
-    options: { follows: { type: "string" } },
+    options: { follows: { type: "string" }, "blocked-by": { type: "string" }, parent: { type: "boolean" } },
     allowPositionals: true,
   });
   const id = positionals[0];
+  if (values.follows === undefined && values["blocked-by"] === undefined && !values.parent) {
+    throw new Error("usage: memory unlink <id> --follows <earlier-id,…> | --blocked-by <id,…> | --parent");
+  }
+  if ([values.follows !== undefined, values["blocked-by"] !== undefined, Boolean(values.parent)].filter(Boolean).length > 1) {
+    throw new Error("memory unlink takes one of --follows, --blocked-by, --parent at a time");
+  }
+  if (values.parent || values["blocked-by"] !== undefined) {
+    const targets = list(values["blocked-by"] as string | undefined);
+    if (!id || positionals.length !== 1 || (!values.parent && targets.length === 0)) {
+      throw new Error("usage: memory unlink <id> --blocked-by <id,…> | --parent");
+    }
+    const result = values.parent
+      ? await removeTaskLink({ id, field: "parent" })
+      : await removeTaskLink({ id, field: "blocked_by", targets });
+    console.log(values.parent
+      ? `✓ unlinked ${id} → no parent`
+      : `✓ unlinked ${id} → no longer blocked by ${targets.join(", ")}` +
+        (result.value.length ? ` (still blocked by ${result.value.join(", ")})` : ""));
+    console.log(`  ${result.path}`);
+    return;
+  }
   const follows = list(values.follows as string);
   if (!id || positionals.length !== 1 || follows.length === 0) {
     throw new Error("usage: memory unlink <id> --follows <earlier-id,…>");
@@ -553,6 +638,46 @@ async function cmdDue(argv: string[]) {
     return;
   }
   console.log(`✓ ${id} ${result.due ? `due ${result.due}` : "due date cleared"}`);
+  console.log(`  ${result.path}`);
+}
+
+async function cmdPriority(argv: string[]) {
+  const [id, p, ...extra] = argv;
+  if (!id || !p || extra.length) throw new Error(`usage: memory priority <id> <${PRIORITY_MIN}-${PRIORITY_MAX}|none>`);
+  const priority = p === "none" ? null : parsePriority(p, "priority");
+  const result = await applyPriority({ id, priority });
+  const shown = result.value !== undefined ? `priority P${result.value}` : "no priority";
+  if (!result.changed) {
+    console.log(`✓ unchanged ${id} (${shown})`);
+    return;
+  }
+  console.log(`✓ ${id} ${result.value !== undefined ? shown : "priority cleared"}`);
+  console.log(`  ${result.path}`);
+}
+
+async function cmdDefer(argv: string[]) {
+  const [id, when, ...extra] = argv;
+  if (!id || !when || extra.length) throw new Error("usage: memory defer <id> <YYYY-MM-DD|none>");
+  const until = when === "none" ? null : when;
+  if (until && !isRealDate(until)) throw new Error(`defer date must be a real YYYY-MM-DD date or 'none', got '${when}'`);
+  const result = await applyDefer({ id, deferUntil: until });
+  if (!result.changed) {
+    console.log(`✓ unchanged ${id} (${result.value ? `deferred until ${result.value}` : "not deferred"})`);
+    return;
+  }
+  console.log(`✓ ${id} ${result.value ? `deferred until ${result.value}` : "deferral cleared"}`);
+  console.log(`  ${result.path}`);
+}
+
+async function cmdDelegate(argv: string[]) {
+  const [id, ref, ...extra] = argv;
+  if (!id || !ref || extra.length) throw new Error("usage: memory delegate <id> <ref|none>");
+  const result = await applyDelegate({ id, delegatedTo: ref === "none" ? null : ref });
+  if (!result.changed) {
+    console.log(`✓ unchanged ${id} (${result.value ? `delegated to ${result.value}` : "not delegated"})`);
+    return;
+  }
+  console.log(`✓ ${id} ${result.value ? `delegated to ${result.value}` : "delegation cleared"}`);
   console.log(`  ${result.path}`);
 }
 
@@ -1155,6 +1280,30 @@ function sourceIdMatches(sourceId: string, prefix: string): boolean {
 /** Recall ranks below this still count as query evidence without a lexical term match. */
 const OPEN_SEMANTIC_TOP = 3;
 
+/** The task-model part of an `open` / `ready` row: set fields only, so rows of untouched items are unchanged. */
+function planningRow(f: TaskFields | undefined, j: Readiness | undefined): {
+  priority?: number; defer_until?: string; parent?: string; blocked_by?: string[]; blocked?: boolean; held_by?: { id: string; reason: string };
+} {
+  return {
+    ...(f?.priority !== undefined ? { priority: f.priority } : {}),
+    ...(f?.defer_until ? { defer_until: f.defer_until } : {}),
+    ...(f?.parent ? { parent: f.parent } : {}),
+    ...(f?.blocked_by?.length ? { blocked_by: f.blocked_by } : {}),
+    ...(j && (j.waitingOn.length > 0 || j.heldBy) ? { blocked: true } : {}),
+    ...(j?.heldBy ? { held_by: j.heldBy } : {}),
+  };
+}
+
+/** `  ⏸ until <date>` / `  ⏸ via parent <id>` / `  ⛔ blocked` / `  ⛔ via parent <id>` markers for a row. */
+function planningTags(r: { defer_until?: string; blocked?: boolean; held_by?: { id: string; reason: string } }): string {
+  let out = "";
+  if (r.defer_until) out += `  ⏸ until ${r.defer_until}`;
+  if (r.held_by?.reason === "deferred") out += `  ⏸ via parent ${r.held_by.id}`;
+  else if (r.held_by) out += `  ⛔ via parent ${r.held_by.id}`;
+  if (r.blocked && !r.held_by) out += "  ⛔ blocked";
+  return out;
+}
+
 /**
  * Open todo / pending-decision entries — the items a capture can settle via
  * `--follows`. Each row carries its evidence: a source-id prefix match
@@ -1181,6 +1330,9 @@ async function cmdOpen(argv: string[]) {
       format: { type: "string" },
       overdue: { type: "boolean" },
       "no-due": { type: "boolean" },
+      priority: { type: "string" },
+      deferred: { type: "boolean" },
+      "include-deferred": { type: "boolean" },
       "index-slot": { type: "string" },
     },
     allowPositionals: true,
@@ -1189,6 +1341,8 @@ async function cmdOpen(argv: string[]) {
   const format = ((values.format as string | undefined) ?? "text").toLowerCase();
   if (format !== "text" && format !== "json") throw new Error("--format must be one of: text, json");
   if (values.overdue && values["no-due"]) throw new Error("--overdue and --no-due are mutually exclusive");
+  if (values.deferred && values["include-deferred"]) throw new Error("--deferred and --include-deferred are mutually exclusive");
+  const wantPriority = values.priority === undefined ? undefined : parsePriority(values.priority as string, "--priority");
   const queries = positionals.map((q) => q.trim()).filter(Boolean);
   // Same normalization as `add` (lowercase scheme); a bare scheme (`slack`) is rejected there.
   const prefixes = list(values.source as string).map((p) => normalizeSourceId(p.replace(/:+$/, "")));
@@ -1201,33 +1355,40 @@ async function cmdOpen(argv: string[]) {
   const openTypes = [...OPEN_TYPES];
   const ofType = await Promise.all(openTypes.map((type) => catalog.filter({ ...filters, type })));
   let open = ofType.flat().filter(isOpen);
-  // Uniqueness is judged over EVERY open item, never the filtered ones: a
-  // --person/--graph/--since (or --overdue/--no-due) that hides the thread's
-  // other open ask must not turn an ambiguous prefix into `exact` (which the
-  // skills settle unattended).
-  const narrowed = Object.values(filters).some((v) => v !== undefined) || Boolean(values.overdue || values["no-due"]);
-  const everyOpen = prefixes.length > 0 && narrowed
-    ? (await Promise.all(openTypes.map((type) => catalog.filter({ type })))).flat().filter(isOpen)
-    : open;
-  // `due` lives in the entry file, not the catalog — read it for the (few) open items.
-  // An unreadable file just means "no due" for that entry; it never fails the command.
-  const dueOf = new Map((await Promise.all(open.map(async (m) => {
-    try { const [e] = await catalog.hydrate([m]); return e?.due ? [[m.id, e.due] as const] : []; } catch { return []; }
-  }))).flat());
+  // `due` and the task fields live in the entry file, not the catalog — read them for ALL open items
+  // (the few), because uniqueness and readiness are judged over every open item, never the filtered ones:
+  // a --person/--graph/--since (or --overdue/--no-due) that hides the thread's other open ask must not turn
+  // an ambiguous prefix into `exact` (which the skills settle unattended), and a blocker outside the filter
+  // still blocks. `everyOpen` therefore always includes DEFERRED items too: a hidden deferred item would let
+  // a capture create a duplicate of it.
+  // An unreadable file just means "no planning fields" for that entry; it never fails the command.
+  const tasks = await loadOpenTasks(catalog, chainIndex);
+  const everyOpen = tasks.metas;
+  const fieldsOf = new Map(tasks.items.map((t) => [t.id, t]));
   const now = localToday();
+  const judged = readiness(tasks.items, tasks.isOpen, now);
+  // Own deferral, or a child of a deferred parent (Beads hides those too).
+  const isDeferred = (id: string) => Boolean(judged.get(id)?.deferred || judged.get(id)?.heldBy?.reason === "deferred");
+  const dueOf = new Map(tasks.items.flatMap((t) => (t.due ? [[t.id, t.due] as const] : [])));
   if (values.overdue) open = open.filter((e) => (dueOf.get(e.id) ?? "9999") < now);
   if (values["no-due"]) open = open.filter((e) => !dueOf.has(e.id));
+  if (wantPriority !== undefined) open = open.filter((e) => fieldsOf.get(e.id)?.priority === wantPriority);
+  if (values.deferred) open = open.filter((e) => isDeferred(e.id));
+  // The default listing hides deferred items; a lookup by --source or phrasing never does.
+  else if (!values["include-deferred"] && prefixes.length === 0 && queries.length === 0) open = open.filter((e) => !isDeferred(e.id));
 
   type SourceEvidence = { id: string; scope: "exact" | "conversation" };
   type QueryEvidence = { rank: number; score: number; terms: string[] };
   type Row = { id: string; type: string; date: string; title: string; people: string[]; tags: string[]; graphs: string[];
     source_ids: string[]; path: string; snippet?: string; due?: string; overdue?: boolean;
+    priority?: number; defer_until?: string; blocked?: boolean; held_by?: { id: string; reason: string };
     evidence: { source?: SourceEvidence; query?: QueryEvidence }; confidence: "high" | "candidate" };
   const rows = new Map<string, Row>();
   const row = (e: (typeof open)[number]): Row => {
     const r = rows.get(e.id) ?? { id: e.id, type: e.type, date: e.date, title: e.title, people: e.people,
       tags: e.tags, graphs: e.graphs, source_ids: e.source_ids ?? [], path: rel(e.path), evidence: {}, confidence: "candidate",
-      ...(dueOf.has(e.id) ? { due: dueOf.get(e.id)!, overdue: dueOf.get(e.id)! < now } : {}) };
+      ...(dueOf.has(e.id) ? { due: dueOf.get(e.id)!, overdue: dueOf.get(e.id)! < now } : {}),
+      ...planningRow(fieldsOf.get(e.id), judged.get(e.id)) };
     rows.set(e.id, r);
     return r;
   };
@@ -1318,11 +1479,81 @@ async function cmdOpen(argv: string[]) {
       r.evidence.query ? `query #${r.evidence.query.rank}${r.evidence.query.terms.length ? ` (${r.evidence.query.terms.join(", ")})` : ""}` : "",
     ].filter(Boolean).join("; ");
     const dueTag = r.due ? `  ${r.overdue ? "⚠ overdue" : "due"} ${r.due}` : "";
-    console.log(`${r.date}  ${r.type.padEnd(16)} ${r.title}${graphSuffix(r)}${dueTag}  [${r.confidence}${ev ? `: ${ev}` : ""}]`);
+    const planTag = (r.priority !== undefined ? `  P${r.priority}` : "") + planningTags(r);
+    console.log(`${r.date}  ${r.type.padEnd(16)} ${r.title}${graphSuffix(r)}${dueTag}${planTag}  [${r.confidence}${ev ? `: ${ev}` : ""}]`);
     console.log(`    ${r.id}  (${r.path})`);
   }
   const of = sorted.length > shown.length ? ` of ${sorted.length}` : "";
   console.log(`\n${shown.length}${of} open item${sorted.length === 1 ? "" : "s"} — confirm each, then settle with: memory add … --closes|--drops|--replaces <id,…>`);
+}
+
+/**
+ * `memory ready` — the open items that can be started now (not deferred, no
+ * open blocker, parent not held up), most pressing first. Readiness is judged
+ * over EVERY open item: a filter only narrows what is listed, never what
+ * blocks. Also reports `blocked_by` / `parent` loops, since their members
+ * never show as ready.
+ */
+async function cmdReady(argv: string[]) {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    options: {
+      person: { type: "string" },
+      team: { type: "string" },
+      tag: { type: "string" },
+      since: { type: "string" },
+      until: { type: "string" },
+      graph: { type: "string" },
+      limit: { type: "string" },
+      format: { type: "string" },
+      "index-slot": { type: "string" },
+    },
+    allowPositionals: true,
+  });
+  if (positionals.length) throw new Error("usage: memory ready [--person X] [--tag T] [--team T] [--graph G] [--limit N] [--format text|json]");
+  applyIndexSlotFlag(values);
+  const format = ((values.format as string | undefined) ?? "text").toLowerCase();
+  if (format !== "text" && format !== "json") throw new Error("--format must be one of: text, json");
+  const limit = positiveInt(values.limit, 20, "--limit");
+  const filters = await filtersFrom(values);
+
+  const catalog = await openCatalog();
+  const tasks = await loadOpenTasks(catalog);
+  const now = localToday();
+  const judged = readiness(tasks.items, tasks.isOpen, now);
+  const cycles = findCycles(waitsOn(tasks.items));
+  const fieldsOf = new Map(tasks.items.map((t) => [t.id, t]));
+
+  let metas = tasks.metas;
+  if (Object.values(filters).some((v) => v !== undefined)) {
+    const keep = new Set((await Promise.all([...OPEN_TYPES].map((type) => catalog.filter({ ...filters, type })))).flat().map((m) => m.id));
+    metas = metas.filter((m) => keep.has(m.id));
+  }
+  const readyMetas = metas
+    .filter((m) => judged.get(m.id)?.ready)
+    .sort((a, b) => compareReady(fieldsOf.get(a.id)!, fieldsOf.get(b.id)!, now));
+  const shown = readyMetas.slice(0, limit);
+  const rows = shown.map((m) => ({
+    id: m.id, type: m.type, date: m.date, title: m.title, people: m.people, tags: m.tags, graphs: m.graphs, path: rel(m.path),
+    ...(fieldsOf.get(m.id)?.priority !== undefined ? { priority: fieldsOf.get(m.id)!.priority } : {}),
+    ...(fieldsOf.get(m.id)?.due ? { due: fieldsOf.get(m.id)!.due } : {}),
+    overdue: judged.get(m.id)!.overdue,
+    ...planningRow(fieldsOf.get(m.id), judged.get(m.id)),
+  }));
+
+  if (format === "json") {
+    console.log(JSON.stringify({ items: rows, cycles }, null, 2));
+    return;
+  }
+  if (rows.length === 0) console.log("(no ready items)");
+  for (const r of rows) {
+    const dueTag = r.due ? `  ${r.overdue ? "⚠ overdue" : "due"} ${r.due}` : "";
+    const p = r.priority !== undefined ? `P${r.priority}` : "P–";
+    console.log(`${r.date}  ${r.type.padEnd(16)} ${p}  ${r.title}${dueTag}${graphSuffix(r)}${planningTags(r)}`);
+    console.log(`    ${r.id}  (${r.path})`);
+  }
+  if (readyMetas.length > shown.length) console.log(`\n${shown.length} of ${readyMetas.length} ready items`);
+  for (const c of cycles) console.log(`⚠ cycle: ${c.join(" ↔ ")} (these wait on each other; unlink one)`);
 }
 
 async function cmdPerson(argv: string[]) {
@@ -2042,6 +2273,10 @@ Usage:
                                  # each id is also written into follows; an explicit field wins over the
                                  # type rule. Older versions refuse these keys — upgrade every writer first.
             [--due YYYY-MM-DD]   # todo / pending-decision only: when it is due (infer from the content)
+            [--priority 0-4]     # todo / pending-decision only: 0 = highest (unset ranks as 2 in \`ready\`)
+            [--defer-until YYYY-MM-DD]  # todo / pending-decision only: hidden from \`open\` and not \`ready\` until then
+                                 # --update keeps priority / defer_until / blocked_by / parent / delegated_to
+                                 # while the entry stays an open type, and drops them when it is retyped out
             [--update <id>]      # refresh a specific entry in place
             [--force-new]        # bypass the near-duplicate guard
             [--dup-threshold N]  # cosine threshold for the guard (default 0.92)
@@ -2050,6 +2285,10 @@ Usage:
   memory link <id> --follows <earlier-id,…>
             # add timeline links to an existing entry (e.g. a decision settling a pending-decision)
             # containment is enforced: a shared-graph entry only references fellow members
+  memory link <id> --blocked-by <id,…> | --parent <id>
+            # task links (open todo / pending-decision only; targets must be open items; cycles refused).
+            # --blocked-by adds blockers; --parent sets the one parent (replacing any other)
+  memory unlink <id> --blocked-by <id,…> | --parent     # remove task links (any type)
   memory unlink <id> --follows <earlier-id,…>
             # remove wrong timeline links (an outcome chained to an item it doesn't settle),
             # including any closes/drops/replaces naming the same ids;
@@ -2094,7 +2333,15 @@ Usage:
             # --source: narrowest prefix first (slack:C1:<thread_ts> = exact; slack:D123 = whole conversation);
             # each row shows its evidence + confidence (high|candidate); --since/--until filter the OPEN item's date
             # [--overdue | --no-due]: only items past their due date / without one (for due-date backfill)
+            # [--priority N]: exactly that priority; deferred items are hidden unless [--include-deferred] (or
+            # [--deferred] for only those) — but --source / phrasing lookups always include them
   memory due <id> <YYYY-MM-DD|none>   # set/clear an open todo / pending-decision's due date (all graph copies)
+  memory priority <id> <0-4|none>     # set/clear priority, 0 = highest (all graph copies)
+  memory defer <id> <YYYY-MM-DD|none> # hide an open item until a date (all graph copies)
+  memory delegate <id> <ref|none>     # note who/what holds an open item (free reference, not a board card)
+  memory ready [--person X] [--tag T] [--team T] [--graph G] [--limit N] [--format text|json]
+            # open items that can be started now: not deferred, no open blocker, parent not held up.
+            # Order: overdue, priority, due, age. Also reports blocked_by / parent cycles (json: {items, cycles})
   memory person <slug> [--graph <name>]
   memory digest --person <slug> | --quarter <YYYY-Qn> | --tag <slug> [--graph <name>]
             # shared-graph digest: candidates restricted to that graph's members; written there (id summary-<graph>-…)
@@ -2146,6 +2393,10 @@ async function main() {
     case "link": return cmdLink(rest);
     case "unlink": return cmdUnlink(rest);
     case "due": return cmdDue(rest);
+    case "priority": return cmdPriority(rest);
+    case "defer": return cmdDefer(rest);
+    case "delegate": return cmdDelegate(rest);
+    case "ready": return cmdReady(rest);
     case "tag": return cmdTag(rest);
     case "retitle": return cmdRetitle(rest);
     case "remove": return cmdRemove(rest);

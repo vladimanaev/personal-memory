@@ -31,6 +31,12 @@ const isoDate = z.preprocess(
   z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be ISO YYYY-MM-DD"),
 );
 
+/** `YYYY-MM-DD` that is a real calendar day (month 13 and Feb 30 are not). */
+const isRealCalendarDate = (s: string): boolean => {
+  const t = new Date(`${s}T00:00:00Z`); // Invalid Date (month 13…) throws on toISOString
+  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === s;
+};
+
 const slug = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]*$/, "must be a lower-kebab slug");
@@ -105,12 +111,22 @@ const FrontmatterObject = z
      * capture from the entry and its context ("by Thursday", a meeting date).
      * Lets readers flag overdue items; it never settles one by itself.
      */
-    due: isoDate
-      .refine((s) => {
-        const t = new Date(`${s}T00:00:00Z`); // Invalid Date (month 13…) throws on toISOString
-        return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === s;
-      }, "due must be a real calendar date")
-      .optional(),
+    due: isoDate.refine(isRealCalendarDate, "due must be a real calendar date").optional(),
+    /**
+     * Task model, open `todo` / `pending-decision` only (the CLI refuses to
+     * SET them elsewhere; clearing works on any type, like `due`).
+     * `priority`: 0 (highest) … 4. `defer_until`: hidden from the default
+     * `open` listing and never `ready` before this date. `blocked_by`: ids of
+     * open items this one waits on. `parent`: the one item this belongs under
+     * (a child is held while its open parent is blocked or deferred). `delegated_to`: a free reference
+     * to who or what holds it. All entry references stay inside a shared
+     * graph (see `referencedIds`).
+     */
+    priority: z.number().int().min(0).max(4).optional(),
+    defer_until: isoDate.refine(isRealCalendarDate, "defer_until must be a real calendar date").optional(),
+    blocked_by: z.array(slug).optional(),
+    parent: slug.optional(),
+    delegated_to: z.string().min(1).optional(),
   });
 
 /** The frontmatter fields one by one, for validating a single value (a tag, a title). */

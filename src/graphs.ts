@@ -292,21 +292,27 @@ export async function writeGraphManifest(graph: GraphId, raw: string): Promise<s
  * Enforce the CONTAINMENT invariant: every non-private graph is fully
  * self-contained — an entry that is a member of graph g may only reference
  * entries that are ALSO members of g, through any link field (`follows`,
- * `sources`, `closes`, `drops`, `replaces`; see `referencedIds`), so a
+ * `sources`, `closes`, `drops`, `replaces`, `blocked_by`, `parent`; see `referencedIds`), so a
  * handed-over store leaks nothing and dangles nothing. The private graph is
  * exempt (it is never handed over, and may reference anything). Ids missing
  * from `byId` are ignored here (existence is validated separately).
  */
 /** The fields through which an entry references other entries. */
-export type EntryRefs = Pick<MemoryEntry, "follows" | "closes" | "drops" | "replaces" | "sources">;
+export type EntryRefs = Pick<MemoryEntry, "follows" | "closes" | "drops" | "replaces" | "sources" | "blocked_by" | "parent">;
 
 /**
  * Every entry id `source` references — its links (`follows` and the explicit
- * outcome fields) and `sources`. Containment covers all of them: a `closes`
- * without the matching `follows` (a hand edit) must not leak an id either.
+ * outcome fields), `sources`, and the task links `blocked_by` / `parent`.
+ * Containment covers all of them: a `closes` without the matching `follows`
+ * (a hand edit) must not leak an id either.
  */
 export function referencedIds(source: EntryRefs): string[] {
-  return [...new Set([...linkTargets(source), ...(source.sources ?? [])])];
+  return [...new Set([
+    ...linkTargets(source),
+    ...(source.sources ?? []),
+    ...(source.blocked_by ?? []),
+    ...(source.parent ? [source.parent] : []),
+  ])];
 }
 
 /**

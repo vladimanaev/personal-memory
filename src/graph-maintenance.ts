@@ -8,7 +8,9 @@ import { chainSourceOf, type CatalogEntryMeta } from "./catalog.js";
 import { requireEntry } from "./membership.js";
 import { openCatalogForWrite, syncIndex } from "./store.js";
 import { commitMemoryRepo } from "./memory-git.js";
-import { buildChainIndex, chainAncestry, entryStatus, linkTargets, LINK_FIELDS, validateFollowsTargets, type ChainSource, type LinkField } from "./chains.js";
+import { buildChainIndex, chainAncestry, entryStatus, linkTargets, LINK_FIELDS, OPEN_TYPES, validateFollowsTargets, type ChainSource, type LinkField } from "./chains.js";
+import { PRIORITY_MAX, PRIORITY_MIN, validateTaskLink, type LinkTarget, type TaskFields } from "./tasks.js";
+import type { Catalog } from "./catalog.js";
 
 export const GRAPH_MAINTENANCE_PATH = join(INDEX_DIR, "graph-maintenance.json");
 
@@ -588,6 +590,196 @@ export async function applyDueDate(opts: { id: string; due: string | null }): Pr
     `Due date: ${entry.id} ${opts.due ? `due ${opts.due}` : "cleared"}`,
   );
   return { id: entry.id, ...(opts.due ? { due: opts.due } : {}), changed: true, path: r.path, index: r.index };
+}
+
+// ---------------- task model: priority, deferral, delegation, task links ----------------
+
+/** The open items (todo / pending-decision whose chain status is open), with their planning fields. */
+export interface OpenTasks {
+  /** Catalog metas of the open items, in catalog order. */
+  metas: CatalogEntryMeta[];
+  /** The same items as planning data (hydrated: `due` and the task fields live in the file, not the catalog). */
+  items: TaskFields[];
+  /** Whether `id` is an open item. Anything else (closed, missing, another type) answers false. */
+  isOpen: (id: string) => boolean;
+}
+
+/**
+ * Load every open item, hydrated. Readiness and the link guards judge an item
+ * against ALL open items, never a filtered subset, so this takes no filters.
+ * An unreadable file leaves that item with no planning fields; it never fails
+ * the caller. `chain` reuses a chain index the caller already built.
+ */
+export async function loadOpenTasks(catalog: Catalog, chain?: ReturnType<typeof buildChainIndex>): Promise<OpenTasks> {
+  const chainIndex = chain ?? buildChainIndex(await catalog.linked());
+  const ofType = await Promise.all([...OPEN_TYPES].map((type) => catalog.filter({ type })));
+  const metas = ofType.flat().filter((m) => entryStatus(m, chainIndex)?.status === "open");
+  const items = await Promise.all(metas.map(async (m): Promise<TaskFields> => {
+    try {
+      const [e] = await catalog.hydrate([m]);
+      return taskFieldsOf(e ?? m);
+    } catch {
+      return { id: m.id, date: m.date };
+    }
+  }));
+  const openIds = new Set(metas.map((m) => m.id));
+  return { metas, items, isOpen: (id) => openIds.has(id) };
+}
+
+/** The planning slice of an entry (absent fields stay absent). */
+export function taskFieldsOf(e: Pick<MemoryEntry, "id" | "date"> & Partial<Pick<MemoryEntry, "due" | "priority" | "defer_until" | "blocked_by" | "parent">>): TaskFields {
+  return {
+    id: e.id,
+    date: e.date,
+    ...(e.due ? { due: e.due } : {}),
+    ...(e.priority !== undefined ? { priority: e.priority } : {}),
+    ...(e.defer_until ? { defer_until: e.defer_until } : {}),
+    ...(e.blocked_by?.length ? { blocked_by: e.blocked_by } : {}),
+    ...(e.parent ? { parent: e.parent } : {}),
+  };
+}
+
+export interface TaskFieldResult<V> {
+  id: string;
+  value?: V;
+  changed: boolean;
+  path?: string;
+  index?: Awaited<ReturnType<typeof syncIndex>>;
+}
+
+/**
+ * Set or clear one scalar planning field in every graph the entry lives in.
+ * Like `due`: setting is todo / pending-decision only, clearing works on any
+ * type (a stale value left on a retyped entry).
+ */
+async function setTaskScalar<K extends "priority" | "defer_until" | "delegated_to">(
+  id: string,
+  field: K,
+  label: string,
+  value: MemoryEntry[K] | null,
+): Promise<TaskFieldResult<NonNullable<MemoryEntry[K]>>> {
+  const catalog = await openCatalogForWrite();
+  const entry = await requireEntry(catalog, id);
+  if (value !== null && !OPEN_TYPES.has(entry.type)) {
+    throw new Error(`${entry.id} is a ${entry.type} — only todo / pending-decision entries take ${label}`);
+  }
+  const current = entry[field] as NonNullable<MemoryEntry[K]> | undefined;
+  if ((current ?? null) === value) {
+    return { id: entry.id, ...(current !== undefined ? { value: current } : {}), changed: false };
+  }
+  const r = await rewriteFrontmatter(
+    entry,
+    { [field]: value ?? undefined },
+    `${label[0]!.toUpperCase()}${label.slice(1)}: ${entry.id} ${value !== null ? `${label} ${value}` : "cleared"}`,
+  );
+  return { id: entry.id, ...(value !== null ? { value: value as NonNullable<MemoryEntry[K]> } : {}), changed: true, path: r.path, index: r.index };
+}
+
+/** Set (or with `priority: null` clear) an open item's priority, 0 (highest) to 4. */
+export function applyPriority(opts: { id: string; priority: number | null }): Promise<TaskFieldResult<number>> {
+  const p = opts.priority;
+  if (p !== null && !(Number.isInteger(p) && p >= PRIORITY_MIN && p <= PRIORITY_MAX)) {
+    throw new Error(`priority must be an integer ${PRIORITY_MIN}-${PRIORITY_MAX} (0 = highest) or 'none', got '${p}'`);
+  }
+  return setTaskScalar(opts.id, "priority", "priority", p);
+}
+
+/** Set (or with `deferUntil: null` clear) the date before which an open item is hidden and not ready. */
+export function applyDefer(opts: { id: string; deferUntil: string | null }): Promise<TaskFieldResult<string>> {
+  if (opts.deferUntil !== null && !FrontmatterFields.defer_until.safeParse(opts.deferUntil).success) {
+    throw new Error(`defer date must be a real YYYY-MM-DD date or 'none', got '${opts.deferUntil}'`);
+  }
+  return setTaskScalar(opts.id, "defer_until", "deferral", opts.deferUntil);
+}
+
+/** Set (or with `delegatedTo: null` clear) who or what holds an open item: a free reference, not a card. */
+export function applyDelegate(opts: { id: string; delegatedTo: string | null }): Promise<TaskFieldResult<string>> {
+  const ref = opts.delegatedTo === null ? null : opts.delegatedTo.trim();
+  if (ref === "") throw new Error("delegate needs a reference; use 'none' to clear");
+  return setTaskScalar(opts.id, "delegated_to", "delegation", ref);
+}
+
+export interface TaskLinkResult {
+  id: string;
+  field: "blocked_by" | "parent";
+  /** The field's value after the edit. */
+  value: string[];
+  changed: boolean;
+  path?: string;
+  index?: Awaited<ReturnType<typeof syncIndex>>;
+}
+
+/**
+ * Add `blocked_by` targets to an open item, or set its `parent` (replacing
+ * any previous one). Each target must exist, be an open todo / pending-decision
+ * and not be the item itself, and the waits-on graph must stay acyclic
+ * (`validateTaskLink`); a shared-graph member may only point at fellow
+ * members (containment). Every graph copy is rewritten.
+ */
+export async function applyTaskLink(opts: {
+  id: string;
+  field: "blocked_by" | "parent";
+  targets: string[];
+}): Promise<TaskLinkResult> {
+  const catalog = await openCatalogForWrite();
+  const entry = await requireEntry(catalog, opts.id);
+  const open = await loadOpenTasks(catalog);
+  const metas = await catalog.byIds(opts.targets);
+  const byId = (id: string): LinkTarget | undefined => {
+    const m = metas.find((x) => x.id === id);
+    return m ? { id: m.id, type: m.type, open: open.isOpen(m.id) } : undefined;
+  };
+  validateTaskLink({ ...taskFieldsOf(entry), type: entry.type }, opts.field, opts.targets, open.items, byId);
+  // A shared-graph member must never gain a reference outside its graphs.
+  validateContainment(new Map(metas.map((m) => [m.id, m])), entry, opts.targets);
+
+  const next = opts.field === "parent"
+    ? [opts.targets[0]!]
+    : [...new Set([...(entry.blocked_by ?? []), ...opts.targets])];
+  const current = opts.field === "parent" ? (entry.parent ? [entry.parent] : []) : entry.blocked_by ?? [];
+  if (next.length === current.length && next.every((t, i) => t === current[i])) {
+    return { id: entry.id, field: opts.field, value: current, changed: false };
+  }
+  const patch = { [opts.field]: opts.field === "parent" ? next[0] : next };
+  const r = await rewriteFrontmatter(
+    entry,
+    patch,
+    opts.field === "parent"
+      ? `Task link: ${entry.id} under ${next[0]}`
+      : `Task link: ${entry.id} blocked by ${opts.targets.join(", ")}`,
+  );
+  return { id: entry.id, field: opts.field, value: next, changed: true, path: r.path, index: r.index };
+}
+
+/**
+ * Remove `blocked_by` targets (each must be listed) or the `parent`. Works on
+ * any type, like clearing a due date: nothing here can create a bad state.
+ */
+export async function removeTaskLink(opts: {
+  id: string;
+  field: "blocked_by" | "parent";
+  targets?: string[];
+}): Promise<TaskLinkResult> {
+  const catalog = await openCatalogForWrite();
+  const entry = await requireEntry(catalog, opts.id);
+  let kept: string[];
+  let patch: Record<string, unknown>;
+  let message: string;
+  if (opts.field === "parent") {
+    if (!entry.parent) throw new Error(`${entry.id} has no parent`);
+    kept = [];
+    patch = { parent: undefined };
+    message = `Task unlink: ${entry.id} no longer under ${entry.parent}`;
+  } else {
+    const targets = opts.targets ?? [];
+    const missing = targets.filter((t) => !(entry.blocked_by ?? []).includes(t));
+    if (missing.length) throw new Error(`${entry.id} is not blocked by ${missing.join(", ")}`);
+    kept = (entry.blocked_by ?? []).filter((t) => !targets.includes(t));
+    patch = { blocked_by: kept.length ? kept : undefined };
+    message = `Task unlink: ${entry.id} no longer blocked by ${targets.join(", ")}`;
+  }
+  const r = await rewriteFrontmatter(entry, patch, message);
+  return { id: entry.id, field: opts.field, value: kept, changed: true, path: r.path, index: r.index };
 }
 
 export async function writeGraphMaintenanceAudit(audit: GraphMaintenanceAudit): Promise<void> {
