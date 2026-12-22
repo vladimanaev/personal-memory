@@ -401,20 +401,16 @@ for (const slot of ["legacy", "next"] as const) {
     });
   });
 
-  test(`tasks [${slot}]: an existing shared member whose blocker was removed cannot be refreshed until unlinked`, { timeout: 300_000 }, () => {
+  test(`tasks [${slot}]: a shared member whose blocker was removed still refreshes (the id is already in that graph)`, { timeout: 300_000 }, () => {
     withSlot("pm-cli-tasks-dangling-add-", (root) => {
       cli(root, ["link", E, "--blocked-by", D]);
       assert.match(cli(root, ["remove", D]), new RegExp(`${D} is named by blocked_by / parent of: ${E}`));
-      const r = run(root, ["add", "--update", E, "--title", "Epsilon task", "--body", "Epsilon body, refreshed."]);
-      assert.notEqual(r.status, 0);
-      assert.match(r.stderr, new RegExp(`no longer exist: ${D}`));
-      assert.match(r.stderr, /unlink/);
-      assert.equal(readFileSync(shared(root, E), "utf8").includes("refreshed"), false);
-      cli(root, ["unlink", E, "--blocked-by", D]);
+      // An unattended source-id refresh must not fail every sweep over an id the copy already carries.
       cli(root, ["add", "--update", E, "--title", "Epsilon task", "--body", "Epsilon body, refreshed."]);
       assert.match(readFileSync(shared(root, E), "utf8"), /refreshed/);
     });
   });
+
 }
 
 test("tasks: link --blocked-by / --parent on an already closed item is refused; setters still work", { timeout: 300_000 }, () => {
@@ -447,6 +443,8 @@ test("tasks: open / ready rows say blocked only for a real blocker, deferred for
     const c = rows.find((r) => r.id === C)!;
     assert.equal(c.blocked, true);
     assert.equal(c.deferred, undefined);
+    // an item with its own future defer_until is deferred too
+    assert.equal(rows.find((r) => r.id === A)!.deferred, true);
     // a child of a blocked parent is blocked
     cli(root, ["link", F, "--parent", C]);
     const f = open(root).find((r) => r.id === F)!;

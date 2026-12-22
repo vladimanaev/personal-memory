@@ -449,7 +449,15 @@ async function cmdAdd(argv: string[]) {
     const refs = referencedIds(fm);
     const byId = new Map((await catalog.byIds(refs)).map((t) => [t.id, t]));
     validateContainment(byId, { id: fm.id, graphs }, refs);
-    validateNoDanglingTaskRefs(byId, { id: fm.id, graphs, blocked_by: fm.blocked_by, parent: fm.parent });
+    // Only a NEW dangling id is refused: one the entry already carries is already
+    // in every copy, so refusing the refresh would protect nothing and would fail
+    // an unattended source-id refresh on every sweep.
+    const had = new Set([...(target?.blocked_by ?? []), ...(target?.parent ? [target.parent] : [])]);
+    validateNoDanglingTaskRefs(byId, {
+      id: fm.id, graphs,
+      blocked_by: fm.blocked_by?.filter((id) => !had.has(id)),
+      parent: fm.parent && !had.has(fm.parent) ? fm.parent : undefined,
+    });
   }
 
   // Every check has passed: now the split may be announced (one parseable line).
@@ -1310,7 +1318,7 @@ function planningRow(f: TaskFields | undefined, j: Readiness | undefined): {
     ...(f?.parent ? { parent: f.parent } : {}),
     ...(f?.blocked_by?.length ? { blocked_by: f.blocked_by } : {}),
     ...(blocked ? { blocked: true } : {}),
-    ...(j?.heldBy?.reason === "deferred" ? { deferred: true } : {}),
+    ...(j?.deferred || j?.heldBy?.reason === "deferred" ? { deferred: true } : {}),
     ...(j?.heldBy ? { held_by: j.heldBy } : {}),
   };
 }
