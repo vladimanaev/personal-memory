@@ -148,6 +148,13 @@ entry that carries them. Upgrade every machine that reads or writes a store
 The catalog of a new-format index slot gains three columns. It is rebuilt from
 the Markdown on the first read or write after upgrading; vectors are kept.
 
+## Task links: `blocked_by`, `parent`
+
+The catalog of a new-format index slot gains two more columns (`blocked_by`,
+`parent`; catalog version 3), so `move`, `promote` and the review queue see
+these links. It is rebuilt from the Markdown on the first read or write after
+upgrading; vectors are kept. Nothing in the entries is migrated.
+
 ## Vocabulary changes
 
 - The home graph is now named `default` (`--graph private` is now

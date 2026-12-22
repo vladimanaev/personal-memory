@@ -5,6 +5,7 @@ import { ensureLexical, bm25Scores, type LexicalIndex } from "./lexical.js";
 import { applyFilters, type Filterable, type SearchFilters } from "./ranking.js";
 import { linkTargets, type ChainSource } from "./chains.js";
 import type { MemoryEntry, MemoryType } from "./schema.js";
+import { taskLinkIds } from "./tasks.js";
 import { META_FILENAME, resolveIndexSlotDetailed, warnResolution } from "./index-slots.js";
 
 /**
@@ -52,6 +53,8 @@ export interface CatalogEntryMeta extends Filterable {
   closes?: string[];
   drops?: string[];
   replaces?: string[];
+  blocked_by?: string[];
+  parent?: string;
   source_ids?: string[];
 }
 
@@ -75,7 +78,7 @@ export interface Catalog {
   byIds(ids: string[]): Promise<CatalogEntryMeta[]>;
   /** Every entry that links (`follows`) or is linked to — the complete chain-index input. */
   linked(): Promise<ChainSource[]>;
-  /** Entries whose `follows`, explicit link fields or `sources` name `id`. */
+  /** Entries whose `follows`, explicit link fields, `sources`, `blocked_by` or `parent` name `id`. */
   referrers(id: string): Promise<CatalogEntryMeta[]>;
   bySourceIds(ids: string[]): Promise<CatalogEntryMeta[]>;
   count(): Promise<number>;
@@ -152,6 +155,8 @@ export function metaOf(e: MemoryEntry): CatalogEntryMeta {
   if (e.closes) m.closes = e.closes;
   if (e.drops) m.drops = e.drops;
   if (e.replaces) m.replaces = e.replaces;
+  if (e.blocked_by) m.blocked_by = e.blocked_by;
+  if (e.parent) m.parent = e.parent;
   if (e.source_ids) m.source_ids = e.source_ids;
   return m;
 }
@@ -219,7 +224,7 @@ export class LegacyCatalog implements Catalog {
 
   async referrers(id: string): Promise<CatalogEntryMeta[]> {
     return (await this.entries())
-      .filter((e) => linkTargets(e).includes(id) || (e.sources?.includes(id) ?? false))
+      .filter((e) => linkTargets(e).includes(id) || (e.sources?.includes(id) ?? false) || taskLinkIds(e).includes(id))
       .map(metaOf);
   }
 

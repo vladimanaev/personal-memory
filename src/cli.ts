@@ -22,6 +22,8 @@ import {
   loadGraphManifest,
   requireGraph,
   validateContainment,
+  validateNoDanglingTaskRefs,
+  danglingTaskRefsAdvice,
   referencedIds,
 } from "./graphs.js";
 import { copyEntry, deleteGraph, moveEntry, removeEntry, syncGraphs } from "./membership.js";
@@ -447,6 +449,7 @@ async function cmdAdd(argv: string[]) {
     const refs = referencedIds(fm);
     const byId = new Map((await catalog.byIds(refs)).map((t) => [t.id, t]));
     validateContainment(byId, { id: fm.id, graphs }, refs);
+    validateNoDanglingTaskRefs(byId, { id: fm.id, graphs, blocked_by: fm.blocked_by, parent: fm.parent });
   }
 
   // Every check has passed: now the split may be announced (one parseable line).
@@ -790,11 +793,21 @@ async function cmdRemove(argv: string[]) {
   if (result.followers?.length) {
     console.log(`⚠ ${id} was followed by: ${result.followers.join(", ")} — their links will dangle`);
   }
+  if (result.taskDependents?.length) {
+    console.log(`⚠ ${id} is named by blocked_by / parent of: ${result.taskDependents.join(", ")} — those links now dangle; ` +
+      `unlink them (cli.ts unlink <id> --blocked-by ${id} | --parent) before sharing those entries`);
+  }
   console.log(`✓ removed ${id} from [${result.graphs.join(",")}]`);
   for (const p of result.paths) console.log(`  ${rel(p)}`);
   console.log(
     `  index synced (${result.index?.removed ?? 0} removed); prior content kept in each store's .git history`,
   );
+}
+
+/** Why a copy / move into a shared graph was refused over `blocked_by` / `parent` ids that no longer exist. */
+function printDanglingTaskRefs(id: string, to: string, dangling: string[]): void {
+  console.error(`✗ ${id} has blocked_by / parent naming entries that no longer exist: ${dangling.join(", ")} — they would be published into '${to}'`);
+  console.error(danglingTaskRefsAdvice(id));
 }
 
 async function cmdCopy(argv: string[]) {
@@ -808,9 +821,12 @@ async function cmdCopy(argv: string[]) {
     throw new Error("usage: memory copy <id> --to <graph>");
   }
   const result = await copyEntry({ id, to: values.to as string });
-  if (result.blockedBy) {
-    console.error(`✗ ${id} references entries not in '${result.to}': ${result.blockedBy.join(", ")}`);
-    console.error(`  copy those first: cli.ts copy <id> --to ${result.to}`);
+  if (result.blockedBy || result.danglingTaskRefs) {
+    if (result.blockedBy) {
+      console.error(`✗ ${id} references entries not in '${result.to}': ${result.blockedBy.join(", ")}`);
+      console.error(`  copy those first: cli.ts copy <id> --to ${result.to}`);
+    }
+    if (result.danglingTaskRefs) printDanglingTaskRefs(id, result.to, result.danglingTaskRefs);
     process.exitCode = 2;
     return;
   }
@@ -834,11 +850,12 @@ async function cmdMove(argv: string[]) {
     throw new Error("usage: memory move <id> --to <graph>   (replaces the entry's WHOLE membership)");
   }
   const result = await moveEntry({ id, to: values.to as string });
-  if (result.blockedBy) {
-    if (result.blockedBy.kind === "refs") {
+  if (result.blockedBy || result.danglingTaskRefs) {
+    if (result.danglingTaskRefs) printDanglingTaskRefs(id, result.to, result.danglingTaskRefs);
+    if (result.blockedBy?.kind === "refs") {
       console.error(`✗ ${id} references entries not in '${result.to}': ${result.blockedBy.ids.join(", ")}`);
       console.error(`  copy or move those first (cli.ts copy <id> --to ${result.to})`);
-    } else {
+    } else if (result.blockedBy?.kind === "referrers") {
       console.error(`✗ entries in graphs ${id} is leaving still reference it: ${result.blockedBy.ids.join(", ")}`);
       console.error("  move those first, or keep this entry's membership");
     }
@@ -1282,14 +1299,18 @@ const OPEN_SEMANTIC_TOP = 3;
 
 /** The task-model part of an `open` / `ready` row: set fields only, so rows of untouched items are unchanged. */
 function planningRow(f: TaskFields | undefined, j: Readiness | undefined): {
-  priority?: number; defer_until?: string; parent?: string; blocked_by?: string[]; blocked?: boolean; held_by?: { id: string; reason: string };
+  priority?: number; defer_until?: string; parent?: string; blocked_by?: string[]; blocked?: boolean; deferred?: boolean; held_by?: { id: string; reason: string };
 } {
+  // `blocked`: an own open blocker, or a parent chain held up by a blocker or a cycle.
+  // A parent held up only by deferral makes the item `deferred`, not `blocked`.
+  const blocked = Boolean(j && (j.waitingOn.length > 0 || j.heldBy?.reason === "blocked" || j.heldBy?.reason === "cycle"));
   return {
     ...(f?.priority !== undefined ? { priority: f.priority } : {}),
     ...(f?.defer_until ? { defer_until: f.defer_until } : {}),
     ...(f?.parent ? { parent: f.parent } : {}),
     ...(f?.blocked_by?.length ? { blocked_by: f.blocked_by } : {}),
-    ...(j && (j.waitingOn.length > 0 || j.heldBy) ? { blocked: true } : {}),
+    ...(blocked ? { blocked: true } : {}),
+    ...(j?.heldBy?.reason === "deferred" ? { deferred: true } : {}),
     ...(j?.heldBy ? { held_by: j.heldBy } : {}),
   };
 }
@@ -1381,7 +1402,7 @@ async function cmdOpen(argv: string[]) {
   type QueryEvidence = { rank: number; score: number; terms: string[] };
   type Row = { id: string; type: string; date: string; title: string; people: string[]; tags: string[]; graphs: string[];
     source_ids: string[]; path: string; snippet?: string; due?: string; overdue?: boolean;
-    priority?: number; defer_until?: string; blocked?: boolean; held_by?: { id: string; reason: string };
+    priority?: number; defer_until?: string; blocked?: boolean; deferred?: boolean; held_by?: { id: string; reason: string };
     evidence: { source?: SourceEvidence; query?: QueryEvidence }; confidence: "high" | "candidate" };
   const rows = new Map<string, Row>();
   const row = (e: (typeof open)[number]): Row => {

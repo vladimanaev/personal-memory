@@ -724,6 +724,9 @@ export async function applyTaskLink(opts: {
   const catalog = await openCatalogForWrite();
   const entry = await requireEntry(catalog, opts.id);
   const open = await loadOpenTasks(catalog);
+  if (OPEN_TYPES.has(entry.type) && !open.isOpen(entry.id)) {
+    throw new Error(`${entry.id} is already closed — only open todo / pending-decision items take ${opts.field}`);
+  }
   const metas = await catalog.byIds(opts.targets);
   const byId = (id: string): LinkTarget | undefined => {
     const m = metas.find((x) => x.id === id);

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import * as lancedb from "@lancedb/lancedb";
 import { hashEntry } from "./ingest.js";
-import { metaOf } from "./catalog.js";
+import { LegacyCatalog, metaOf } from "./catalog.js";
 import { buildChainIndex } from "./chains.js";
 import { CATALOG_VERSION } from "./index-slots.js";
 import { LanceCatalog } from "./catalog-lance.js";
@@ -52,6 +52,8 @@ interface EntrySpec {
   closes?: string[];
   drops?: string[];
   replaces?: string[];
+  blocked_by?: string[];
+  parent?: string;
   /** Ids of the entries a `summary` compacts — the other half of `referrers`. */
   sources?: string[];
   updated?: string;
@@ -76,6 +78,8 @@ function makeEntry(root: string, p: EntrySpec): MemoryEntry {
     ...(tags.length ? ["tags:", ...tags.map((t) => `  - ${t}`)] : []),
     ...(p.follows?.length ? ["follows:", ...p.follows.map((f) => `  - ${f}`)] : []),
     ...(["closes", "drops", "replaces"] as const).flatMap((k) => (p[k]?.length ? [`${k}:`, ...p[k]!.map((f) => `  - ${f}`)] : [])),
+    ...(p.blocked_by?.length ? ["blocked_by:", ...p.blocked_by.map((s) => `  - ${s}`)] : []),
+    ...(p.parent ? [`parent: ${p.parent}`] : []),
     ...(p.sources?.length ? ["sources:", ...p.sources.map((s) => `  - ${s}`)] : []),
     ...(p.updated ? [`updated: ${p.updated}`] : []),
     "---",
@@ -101,6 +105,8 @@ function makeEntry(root: string, p: EntrySpec): MemoryEntry {
     ...(p.closes?.length ? { closes: p.closes } : {}),
     ...(p.drops?.length ? { drops: p.drops } : {}),
     ...(p.replaces?.length ? { replaces: p.replaces } : {}),
+    ...(p.blocked_by?.length ? { blocked_by: p.blocked_by } : {}),
+    ...(p.parent ? { parent: p.parent } : {}),
     ...(p.updated ? { updated: p.updated } : {}),
     body,
     path: paths[graphs[0]!]!,
@@ -172,6 +178,7 @@ test("entryRowFor/metaFromRow round-trip to the same meta LegacyCatalog would em
       { id: "2026-03-01-rich", date: "2026-03-01", type: "decision" as const, tags: ["budget", "k8s"], follows: ["2026-01-01-plain"], updated: "2026-04-01", graphs: ["default", "team-x"] },
       { id: "2026-05-01-rollup", date: "2026-05-01", type: "summary" as const, sources: ["2026-01-01-plain", "2026-03-01-rich"] },
       { id: "2026-06-01-outcome", date: "2026-06-01", follows: ["2026-01-01-plain", "2026-03-01-rich"], closes: ["2026-01-01-plain"], drops: ["2026-03-01-rich"], replaces: ["2026-01-01-plain"] },
+      { id: "2026-07-01-tasks", date: "2026-07-01", type: "todo" as const, blocked_by: ["2026-01-01-plain", "2026-03-01-rich"], parent: "2026-06-01-outcome" },
     ]) {
       const e = makeEntry(root, spec);
       const { lex: _lex, ...row } = entryRowFor(e, root);
@@ -411,6 +418,61 @@ test("LanceCatalog: an upgrade interrupted after dropping entries rebuilds both 
       relative(root, join(storeDirOf(root, "default"), "entries", "2026", "01", "2026-01-01-a.md")),
       relative(root, join(storeDirOf(root, "default"), "entries", "2026", "01", "2026-01-02-b.md")),
     ], "one file row per copy on disk — nothing duplicated, nothing orphaned");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("LanceCatalog and LegacyCatalog agree: referrers() sees blocked_by and parent, and the metas carry them", async () => {
+  const root = tempRoot("pm-cattask-");
+  try {
+    const dir = join(root, ".index", "slots", "next");
+    const stores = [storeOf(root, "default")];
+    const entries = [
+      makeEntry(root, { id: "2026-01-01-blocker", type: "todo" }),
+      makeEntry(root, { id: "2026-01-02-parent", date: "2026-01-02", type: "todo" }),
+      makeEntry(root, { id: "2026-01-03-child", date: "2026-01-03", type: "todo", blocked_by: ["2026-01-01-blocker"], parent: "2026-01-02-parent" }),
+      makeEntry(root, { id: "2026-01-04-plain", date: "2026-01-04", type: "todo" }),
+    ];
+    const lance = await LanceCatalog.open({ slot: "next", dir, root, stores, mode: "postings" });
+    const legacy = new LegacyCatalog("legacy", dir, { load: async () => entries });
+    for (const [target, expected] of [
+      ["2026-01-01-blocker", ["2026-01-03-child"]],
+      ["2026-01-02-parent", ["2026-01-03-child"]],
+      ["2026-01-04-plain", []],
+    ] as const) {
+      assert.deepEqual((await lance.referrers(target)).map((m) => m.id), expected, `lance referrers(${target})`);
+      assert.deepEqual((await legacy.referrers(target)).map((m) => m.id), expected, `legacy referrers(${target})`);
+    }
+    const [lm] = await lance.byIds(["2026-01-03-child"]);
+    const [gm] = await legacy.byIds(["2026-01-03-child"]);
+    assert.deepEqual(lm!.blocked_by, ["2026-01-01-blocker"]);
+    assert.equal(lm!.parent, "2026-01-02-parent");
+    assert.deepEqual(lm, gm, "the two adapters emit the same meta");
+    assert.equal("blocked_by" in (await lance.byIds(["2026-01-04-plain"]))[0]!, false, "absent fields stay absent");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("LanceCatalog: a catalog written at version 2 (no blocked_by / parent columns) is rebuilt on read", async () => {
+  const root = tempRoot("pm-catv2-");
+  try {
+    const dir = join(root, ".index", "slots", "next");
+    const stores = [storeOf(root, "default")];
+    const blocker = makeEntry(root, { id: "2026-01-01-blocker", type: "todo" });
+    const child = makeEntry(root, { id: "2026-01-03-child", date: "2026-01-03", type: "todo", blocked_by: ["2026-01-01-blocker"], parent: "2026-01-01-blocker" });
+    const db = await lancedb.connect(dir);
+    await db.createTable("entries", [blocker, child].map((e) => {
+      const { blocked_by: _b, parent: _p, ...row } = entryRowFor(e, root);
+      return row as unknown as Record<string, unknown>;
+    }));
+    await writeManifest(dir, { ...(await manifestFor(db, await scanDirMtimes(stores, root), null)), catalogVersion: 2 });
+    writeFileSync(join(dir, "meta.json"), JSON.stringify({ ...SLOT_META_V1, catalogVersion: 2 }));
+
+    const catalog = await LanceCatalog.open({ slot: "next", dir, root, stores, mode: "postings" });
+    assert.deepEqual((await catalog.referrers("2026-01-01-blocker")).map((m) => m.id), ["2026-01-03-child"]);
+    assert.equal((await readManifest(dir))?.catalogVersion, CATALOG_VERSION);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

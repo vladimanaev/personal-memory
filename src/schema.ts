@@ -418,6 +418,9 @@ export interface CatalogEntryRow {
   closes: string;
   drops: string;
   replaces: string;
+  blocked_by: string;
+  /** The one parent id or "". */
+  parent: string;
   sources: string;
   source_ids: string;
   hash: string;

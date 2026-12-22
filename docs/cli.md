@@ -149,11 +149,11 @@ Five optional fields on `todo` and `pending-decision` entries:
 
 They can be set on open types only and cleared from any entry, like `due`. Setters write every graph copy and commit every member store. `add --update` and retyping handle them like `due`: retyping out of the open types drops them. `--priority` and `--defer-until` on `add` are for values the user stated.
 
-`link` and `unlink` take one of `--follows`, `--blocked-by`, `--parent` at a time. `--parent` replaces any existing parent. `link --blocked-by` and `--parent` require each target to exist, be an open todo or pending decision, and not be the entry itself. A link that would create a cycle is refused. A target may be newer than the entry.
+`link` and `unlink` take one of `--follows`, `--blocked-by`, `--parent` at a time. `--parent` replaces any existing parent. `link --blocked-by` and `--parent` work only on an item that is itself still open, and require each target to exist, be an open todo or pending decision, and not be the entry itself. (`priority`, `defer` and `delegate` still work on a closed item, like `due`.) A link that would create a cycle is refused. A target may be newer than the entry.
 
 `memory ready` lists open items that can be worked on now. An item is ready when it is open, not deferred, every `blocked_by` target is closed, and its parent chain is not blocked or deferred. A parent is not held by its open children. A blocked or deferred item is never ready, whatever its due date. Dangling or closed `blocked_by` targets do not block.
 
-Order: overdue first (oldest due first), then priority ascending (unset ranks as 2, shown as `-`), then due date (none last), then oldest `date`, then id.
+Order: overdue first (oldest due first), then priority ascending (unset ranks as 2, shown as `P–`), then due date (none last), then oldest `date`, then id.
 
 A hand-edited waits-on cycle makes its members block each other, so none shows as ready. `memory ready` lists every cycle after its rows (`⚠ cycle: …`), and `ready --format json` returns them in its `cycles` key (shape `{items, cycles}`).
 
@@ -161,7 +161,7 @@ Closing a blocker works as usual: log a follower entry with `--closes`, `--drops
 
 `memory open` hides deferred items by default. `--include-deferred` shows them, `--deferred` shows only them, `--priority N` matches one priority. Source and phrasing matching (`--source`, quoted phrasings) always sees deferred items, so a settle-by-source-id run never creates a duplicate.
 
-Shared graphs: copies keep all five fields, byte-identical to the home entry. `blocked_by` and `parent` are entry references, so containment applies: a shared copy cannot point at an entry that is not in that graph.
+Shared graphs: copies keep all five fields, byte-identical to the home entry. `blocked_by` and `parent` are entry references, so containment applies: a shared copy cannot point at an entry that is not in that graph, nor at one that no longer exists. `copy` and `move` into a shared graph refuse a `blocked_by` or `parent` naming a missing id (unlink it first), `move` out of a graph refuses while a member there still names the entry, and `remove` warns when other entries name the removed id.
 
 ## Retrieval
 

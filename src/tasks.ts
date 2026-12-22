@@ -19,6 +19,11 @@ export interface TaskFields {
   parent?: string;
 }
 
+/** Every entry id `e` names through the task links: `blocked_by` and `parent`. */
+export function taskLinkIds(e: { blocked_by?: string[]; parent?: string }): string[] {
+  return [...new Set([...(e.blocked_by ?? []), ...(e.parent ? [e.parent] : [])])];
+}
+
 /** Priority values, 0 highest. */
 export const PRIORITY_MIN = 0;
 export const PRIORITY_MAX = 4;

@@ -1,17 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import matter from "gray-matter";
 import { REPO, STORE_MOD, runInStore, seedStore, type SeedEntry } from "./test-store.js";
 
+/** Env for every CLI call of one test: lets a scenario run against the legacy slot and the new-format one. */
+let slotEnv: Record<string, string> = {};
+
 function run(cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
   try {
     const stdout = execFileSync(process.execPath, ["--import", join(REPO, "node_modules", "tsx", "dist", "loader.mjs"), join(REPO, "src", "cli.ts"), ...args], {
       cwd,
-      env: { ...process.env, MEMORY_EMBEDDINGS: "fake", MEMORY_QUIET: "1" },
+      env: { ...process.env, MEMORY_EMBEDDINGS: "fake", MEMORY_QUIET: "1", ...slotEnv },
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -78,7 +81,7 @@ const shared = (root: string, id: string) => {
 };
 const fm = (path: string) => matter(readFileSync(path, "utf8")).data as Record<string, unknown>;
 
-type Row = { id: string; priority?: number; due?: string; overdue?: boolean; defer_until?: string; blocked?: boolean; blocked_by?: string[]; parent?: string; held_by?: { id: string; reason: string } };
+type Row = { id: string; priority?: number; due?: string; overdue?: boolean; defer_until?: string; blocked?: boolean; deferred?: boolean; blocked_by?: string[]; parent?: string; held_by?: { id: string; reason: string } };
 const open = (root: string, ...args: string[]) => (JSON.parse(cli(root, ["open", ...args, "--format", "json"])) as { items: Row[] }).items;
 const ready = (root: string, ...args: string[]) =>
   JSON.parse(cli(root, ["ready", ...args, "--format", "json"])) as { items: Row[]; cycles: string[][] };
@@ -148,6 +151,7 @@ test("tasks: link --blocked-by / --parent guards, unlink, containment", { timeou
     refused(root, ["link", A, "--blocked-by", N], /must be a todo \/ pending-decision/);
     refused(root, ["link", A, "--blocked-by", "no-such-id"], /does not exist/);
     refused(root, ["link", N, "--blocked-by", A], /only todo \/ pending-decision/);
+    refused(root, ["link", N, "--parent", A], /only todo \/ pending-decision/);
     refused(root, ["link", A, "--follows", B, "--blocked-by", C], /one at a time/);
     assert.deepEqual(fm(home(root, B)).blocked_by, undefined);
 
@@ -249,7 +253,8 @@ test("tasks: ready ordering and filtering, blockers closing, parent hold, cycles
     assert.equal(ids(o).includes(C), false, "child of a deferred parent is hidden like Beads");
     const held = open(root, "--include-deferred").find((x) => x.id === C)!;
     assert.deepEqual(held.held_by, { id: D, reason: "deferred" });
-    assert.equal(held.blocked, true);
+    assert.equal(held.deferred, true, "held by a deferred parent: deferred, not blocked");
+    assert.equal(held.blocked, undefined);
     assert.ok(ids(open(root, "--deferred")).includes(C));
     assert.match(cli(root, ["open", "--include-deferred"]), /via parent 2026-01-13-delta/);
     cli(root, ["unlink", C, "--parent"]);
@@ -320,6 +325,138 @@ test("tasks: add flags, --update carries the task fields like due, retype drops 
     for (const k of ["priority", "defer_until", "due", "blocked_by", "parent", "delegated_to"]) {
       assert.equal(k in f, false, `${k} should be dropped on retype`);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** Each scenario below runs against the legacy slot and a built new-format one: both catalogs answer `referrers`. */
+for (const slot of ["legacy", "next"] as const) {
+  const withSlot = (prefix: string, fn: (root: string) => void) => {
+    const root = setup(`${prefix}${slot}-`);
+    slotEnv = { MEMORY_INDEX_SLOT: slot };
+    try {
+      if (slot === "next") cli(root, ["index", "--build", "next"]);
+      fn(root);
+    } finally {
+      slotEnv = {};
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  test(`tasks [${slot}]: move out of a shared graph is refused while a member's blocked_by / parent names the entry`, { timeout: 300_000 }, () => {
+    withSlot("pm-cli-tasks-move-", (root) => {
+      cli(root, ["link", E, "--blocked-by", D]);
+      const blocked = run(root, ["move", D, "--to", "default"]);
+      assert.notEqual(blocked.status, 0, "move must be refused");
+      assert.match(blocked.stderr, new RegExp(`still reference it: ${E}`));
+      assert.equal(readFileSync(shared(root, D), "utf8").length > 0, true, "D keeps its team-x copy");
+      assert.deepEqual(fm(shared(root, E)).blocked_by, [D]);
+      // the entry is not stranded: the member can still be refreshed
+      cli(root, ["add", "--update", E, "--title", "Epsilon task", "--body", "Epsilon body, refreshed."]);
+
+      // the same for a parent link
+      cli(root, ["unlink", E, "--blocked-by", D]);
+      cli(root, ["link", E, "--parent", D]);
+      refused(root, ["move", D, "--to", "default"], new RegExp(`still reference it: ${E}`));
+      cli(root, ["unlink", E, "--parent"]);
+      assert.match(cli(root, ["move", D, "--to", "default"]), /moved/);
+    });
+  });
+
+  test(`tasks [${slot}]: promote candidates and the review queue see blocked_by / parent`, { timeout: 300_000 }, () => {
+    withSlot("pm-cli-tasks-promote-", (root) => {
+      cli(root, ["link", A, "--blocked-by", F]);
+      cli(root, ["link", B, "--parent", F]);
+      const text = cli(root, ["promote", "candidates", "--to", "team-x"]);
+      assert.match(text, new RegExp(`${A}.*blocked by non-member refs: ${F}`));
+      assert.match(text, new RegExp(`${B}.*blocked by non-member refs: ${F}`));
+      cli(root, ["queue", "add", A, "--to", "team-x", "--reason", "test"]);
+      const rows = JSON.parse(cli(root, ["queue", "list", "--graph", "team-x", "--state", "blocked", "--json"])) as { items: { id: string }[] };
+      assert.deepEqual(rows.items.map((i) => i.id), [A]);
+    });
+  });
+
+  test(`tasks [${slot}]: remove warns about blocked_by / parent dependants; a dangling id is never published`, { timeout: 300_000 }, () => {
+    withSlot("pm-cli-tasks-remove-", (root) => {
+      cli(root, ["link", A, "--blocked-by", F]);
+      cli(root, ["link", B, "--parent", F]);
+      const removed = cli(root, ["remove", F]);
+      assert.match(removed, new RegExp(`${F} is named by blocked_by / parent of: ${A}, ${B}`));
+
+      // copy / move of A into a shared graph would publish the id of the removed private entry
+      const copy = run(root, ["copy", A, "--to", "team-x"]);
+      assert.notEqual(copy.status, 0);
+      assert.match(copy.stderr, new RegExp(`no longer exist: ${F}`));
+      assert.match(copy.stderr, /unlink .* --blocked-by/);
+      assert.equal(existsSync(shared(root, A)), false, "nothing was published");
+      refused(root, ["copy", B, "--to", "team-x"], new RegExp(`no longer exist: ${F}`));
+      refused(root, ["move", A, "--to", "team-x"], new RegExp(`no longer exist: ${F}`));
+      assert.equal(existsSync(shared(root, A)), false);
+
+      // unlinking clears the way
+      cli(root, ["unlink", A, "--blocked-by", F]);
+      assert.match(cli(root, ["copy", A, "--to", "team-x"]), /copied/);
+      assert.equal("blocked_by" in fm(shared(root, A)), false);
+    });
+  });
+
+  test(`tasks [${slot}]: an existing shared member whose blocker was removed cannot be refreshed until unlinked`, { timeout: 300_000 }, () => {
+    withSlot("pm-cli-tasks-dangling-add-", (root) => {
+      cli(root, ["link", E, "--blocked-by", D]);
+      assert.match(cli(root, ["remove", D]), new RegExp(`${D} is named by blocked_by / parent of: ${E}`));
+      const r = run(root, ["add", "--update", E, "--title", "Epsilon task", "--body", "Epsilon body, refreshed."]);
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, new RegExp(`no longer exist: ${D}`));
+      assert.match(r.stderr, /unlink/);
+      assert.equal(readFileSync(shared(root, E), "utf8").includes("refreshed"), false);
+      cli(root, ["unlink", E, "--blocked-by", D]);
+      cli(root, ["add", "--update", E, "--title", "Epsilon task", "--body", "Epsilon body, refreshed."]);
+      assert.match(readFileSync(shared(root, E), "utf8"), /refreshed/);
+    });
+  });
+}
+
+test("tasks: link --blocked-by / --parent on an already closed item is refused; setters still work", { timeout: 300_000 }, () => {
+  const root = setup("pm-cli-tasks-closed-");
+  try {
+    cli(root, ["add", "--type", "decision", "--title", "Gamma settled", "--date", "2026-01-20", "--follows", C, "--body", "Done."]);
+    refused(root, ["link", C, "--blocked-by", B], /already closed — only open todo \/ pending-decision items take blocked_by/);
+    refused(root, ["link", C, "--parent", B], /already closed — only open todo \/ pending-decision items take parent/);
+    assert.equal("blocked_by" in fm(home(root, C)), false);
+    // setters stay allowed on a closed item, like due
+    assert.match(cli(root, ["priority", C, "1"]), /priority P1/);
+    assert.match(cli(root, ["defer", C, day(5)]), /deferred until/);
+    assert.match(cli(root, ["delegate", C, "ana-levi"]), /delegated to/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("tasks: open / ready rows say blocked only for a real blocker, deferred for a deferred parent", { timeout: 300_000 }, () => {
+  const root = setup("pm-cli-tasks-rowflags-");
+  try {
+    cli(root, ["defer", A, day(30)]);
+    cli(root, ["link", B, "--parent", A]); // held by a deferred parent
+    cli(root, ["link", C, "--blocked-by", D]); // own open blocker
+    const rows = open(root, "--include-deferred");
+    const b = rows.find((r) => r.id === B)!;
+    assert.deepEqual(b.held_by, { id: A, reason: "deferred" });
+    assert.equal(b.deferred, true);
+    assert.equal(b.blocked, undefined);
+    const c = rows.find((r) => r.id === C)!;
+    assert.equal(c.blocked, true);
+    assert.equal(c.deferred, undefined);
+    // a child of a blocked parent is blocked
+    cli(root, ["link", F, "--parent", C]);
+    const f = open(root).find((r) => r.id === F)!;
+    assert.deepEqual(f.held_by, { id: C, reason: "blocked" });
+    assert.equal(f.blocked, true);
+    // text output is unchanged
+    const text = cli(root, ["open", "--include-deferred"]);
+    assert.match(text, /⏸ via parent 2026-01-10-alpha/);
+    assert.match(text, /⛔ via parent 2026-01-12-gamma/);
+    assert.match(text, /⛔ blocked/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

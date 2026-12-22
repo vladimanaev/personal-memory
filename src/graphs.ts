@@ -5,6 +5,7 @@ import { join, sep } from "node:path";
 import { promisify } from "node:util";
 import matter from "gray-matter";
 import { linkTargets } from "./chains.js";
+import { taskLinkIds } from "./tasks.js";
 import {
   GraphManifestSchema,
   DEFAULT_GRAPH,
@@ -328,10 +329,53 @@ export function blockedRefs(
   graph: string,
 ): string[] {
   if (graph === DEFAULT_GRAPH) return [];
-  return referencedIds(source).filter((id) => {
-    const t = byId.get(id);
-    return t !== undefined && !t.graphs.includes(graph);
-  });
+  return [
+    ...referencedIds(source).filter((id) => {
+      const t = byId.get(id);
+      return t !== undefined && !t.graphs.includes(graph);
+    }),
+    ...danglingTaskRefs(byId, source),
+  ];
+}
+
+/**
+ * The `blocked_by` / `parent` ids of `source` that name no entry at all. A
+ * shared graph must not carry them: the id embeds the (private) title of an
+ * entry that is gone, and nothing else could ever vouch for it. Containment
+ * ignores ids that do not exist, so this is the separate check that keeps
+ * such an id out of a shared store. Unlike `follows` / `sources`, which keep
+ * their older behaviour.
+ */
+export function danglingTaskRefs(
+  byId: Map<string, unknown>,
+  source: Pick<MemoryEntry, "blocked_by" | "parent">,
+): string[] {
+  return taskLinkIds(source).filter((id) => !byId.has(id));
+}
+
+/** The remedy line for a dangling task link, printed wherever a shared graph refuses one. */
+export function danglingTaskRefsAdvice(id: string): string {
+  return `  unlink them first: cli.ts unlink ${id} --blocked-by <id,…>   or   cli.ts unlink ${id} --parent`;
+}
+
+/**
+ * Throw when a shared-graph member's `blocked_by` / `parent` names an entry
+ * that does not exist. `byId` must hold every entry that does exist among
+ * those ids. See `danglingTaskRefs`.
+ */
+export function validateNoDanglingTaskRefs(
+  byId: Map<string, unknown>,
+  source: { id: string; graphs: string[] } & Pick<MemoryEntry, "blocked_by" | "parent">,
+): void {
+  const shared = source.graphs.find((g) => g !== DEFAULT_GRAPH);
+  if (shared === undefined) return;
+  const dangling = danglingTaskRefs(byId, source);
+  if (dangling.length > 0) {
+    throw new Error(
+      `entry '${source.id}' is a member of graph '${shared}' but its blocked_by / parent names entries that no longer exist: ${dangling.join(", ")}\n` +
+        danglingTaskRefsAdvice(source.id),
+    );
+  }
 }
 
 export function validateContainment(
