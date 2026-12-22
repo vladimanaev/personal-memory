@@ -5,10 +5,11 @@ import { compareReady, findCycles, readiness, validateTaskLink, waitsOn, type Ta
 const T = "2026-12-22";
 const t = (id: string, f: Partial<TaskFields> = {}): TaskFields => ({ id, date: "2026-12-01", ...f });
 
-test("waitsOn: blocked_by edges and parent → child edges", () => {
+test("waitsOn: blocked_by edges and child → parent edges", () => {
   const e = waitsOn([t("a", { blocked_by: ["b"] }), t("c", { parent: "p" })]);
   assert.deepEqual(e.get("a"), ["b"]);
-  assert.deepEqual(e.get("p"), ["c"]);
+  assert.deepEqual(e.get("c"), ["p"]);
+  assert.equal(e.get("p"), undefined);
 });
 
 test("findCycles: none, a 2-cycle, a 3-cycle via parent, and a self-loop is never built", () => {
@@ -34,12 +35,36 @@ test("readiness: open blocker blocks, closed/missing blocker does not", () => {
   assert.equal(readiness([t("a", { blocked_by: ["b"] })], (id) => open.has(id), T).get("a")!.ready, true);
 });
 
-test("readiness: a parent waits on open children only", () => {
-  const open = new Set(["p", "c1", "c2"]);
-  const items = [t("p"), t("c1", { parent: "p" }), t("c2", { parent: "p" })];
-  assert.deepEqual(readiness(items, (id) => open.has(id), T).get("p")!.openChildren, ["c1", "c2"]);
-  open.delete("c1"); open.delete("c2");
-  assert.equal(readiness(items, (id) => open.has(id), T).get("p")!.ready, true);
+test("readiness (Beads): open children never block their parent", () => {
+  const r = readiness([t("p"), t("c1", { parent: "p" }), t("c2", { parent: "p" })], () => true, T);
+  assert.equal(r.get("p")!.ready, true);
+  assert.equal(r.get("c1")!.ready, true);
+});
+
+test("readiness (Beads): a blocked parent blocks its children, transitively", () => {
+  const open = new Set(["p", "b", "c", "g"]);
+  const items = [t("p", { blocked_by: ["b"] }), t("b"), t("c", { parent: "p" }), t("g", { parent: "c" })];
+  const r = readiness(items, (id) => open.has(id), T);
+  assert.deepEqual(r.get("c")!.heldBy, { id: "p", reason: "blocked" });
+  assert.deepEqual(r.get("g")!.heldBy, { id: "c", reason: "blocked" });
+  assert.equal(r.get("g")!.ready, false);
+  open.delete("b");
+  const r2 = readiness(items, (id) => open.has(id), T);
+  assert.equal(r2.get("c")!.ready, true);
+  assert.equal(r2.get("g")!.ready, true);
+});
+
+test("readiness (Beads): a deferred parent hides its children; a closed parent holds nothing", () => {
+  const items = [t("p", { defer_until: "2027-01-05" }), t("c", { parent: "p" })];
+  assert.deepEqual(readiness(items, () => true, T).get("c")!.heldBy, { id: "p", reason: "deferred" });
+  assert.equal(readiness(items, (id) => id !== "p", T).get("c")!.ready, true);
+});
+
+test("readiness: a hand-made parent loop holds its members as a cycle", () => {
+  const r = readiness([t("a", { parent: "b" }), t("b", { parent: "a" })], () => true, T);
+  assert.equal(r.get("a")!.ready, false);
+  assert.equal(r.get("b")!.ready, false);
+  assert.ok([r.get("a")!.heldBy?.reason, r.get("b")!.heldBy?.reason].includes("cycle"));
 });
 
 test("readiness: deferred until a later date; ready on the date itself", () => {
@@ -86,9 +111,8 @@ test("validateTaskLink: refusals", () => {
   // c → a would close a → … no: b waits on c; c blocked_by b closes b ↔ c.
   const c = { ...items[2]!, type: "pending-decision" };
   assert.throws(() => validateTaskLink(c, "blocked_by", ["b"], items, byId), /cycle: b ↔ c/);
-  // c as parent of b: c waits on b, b waits on c.
-  const b = { ...items[1]!, type: "todo" };
-  assert.throws(() => validateTaskLink(b, "parent", ["c"], items, byId), /cycle/);
+  // c under b while b is blocked by c: c inherits from b, b waits on c.
+  assert.throws(() => validateTaskLink(c, "parent", ["b"], items, byId), /cycle/);
   // Fine: a blocked by b (newer target allowed; no cycle).
   validateTaskLink(a, "blocked_by", ["b"], items, byId);
   validateTaskLink(a, "parent", ["c"], items, byId);

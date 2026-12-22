@@ -26,8 +26,10 @@ export const PRIORITY_MAX = 4;
 export const DEFAULT_PRIORITY_RANK = 2;
 
 /**
- * The waits-on graph: `a → b` when `a` cannot start until `b` closes —
- * `b ∈ a.blocked_by`, or `b.parent === a` (a parent waits on its children).
+ * The waits-on graph: `a → b` when `a`'s readiness depends on `b` —
+ * `b ∈ a.blocked_by` (Beads `blocks`), or `a.parent === b` (a child inherits
+ * its parent's blocked / deferred state, as in Beads; a parent does NOT wait
+ * on its children).
  * Built over `items` only; an id outside `items` that `blocked_by` names is
  * still an edge target (it may be a closed or missing entry), filtered by the
  * caller's `isOpen` when readiness is judged.
@@ -42,7 +44,7 @@ export function waitsOn(items: TaskFields[]): Map<string, string[]> {
   };
   for (const it of items) {
     for (const b of it.blocked_by ?? []) add(it.id, b);
-    if (it.parent) add(it.parent, it.id);
+    if (it.parent) add(it.id, it.parent);
   }
   return new Map([...edges].map(([k, v]) => [k, [...v]]));
 }
@@ -97,12 +99,16 @@ export function findCycles(edges: Map<string, string[]>): string[][] {
 
 export interface Readiness {
   id: string;
-  /** True when `defer_until` is after `today`. */
+  /** True when this item's own `defer_until` is after `today`. */
   deferred: boolean;
-  /** Open ids this item waits on (blockers, and open children for a parent). Empty = not blocked. */
+  /** Open ids in this item's own `blocked_by`. Empty = no direct blocker. */
   waitingOn: string[];
-  /** Open children (subset of `waitingOn`), for display. */
-  openChildren: string[];
+  /**
+   * Set when the item is held by its parent chain (Beads: a blocked parent
+   * blocks its children, a deferred parent hides them): the nearest open
+   * ancestor that is itself not ready, and why.
+   */
+  heldBy?: { id: string; reason: "blocked" | "deferred" | "cycle" };
   overdue: boolean;
   ready: boolean;
 }
@@ -110,20 +116,40 @@ export interface Readiness {
 /**
  * Judge every item in `items` (the open items). `isOpen(id)` answers for any
  * id, inside `items` or not: a closed, missing or non-open-type blocker does
- * not block. `today` is the reader's local date (`YYYY-MM-DD`).
+ * not block, and a closed or missing parent holds nothing. `today` is the
+ * reader's local date (`YYYY-MM-DD`). A parent chain that loops (a hand
+ * edit) holds every member with reason `cycle`.
  */
 export function readiness(items: TaskFields[], isOpen: (id: string) => boolean, today: string): Map<string, Readiness> {
-  const edges = waitsOn(items);
-  const childrenOf = new Map<string, string[]>();
-  for (const it of items) if (it.parent) (childrenOf.get(it.parent) ?? childrenOf.set(it.parent, []).get(it.parent)!).push(it.id);
+  const byId = new Map(items.map((it) => [it.id, it]));
   const out = new Map<string, Readiness>();
-  for (const it of items) {
-    const waitingOn = (edges.get(it.id) ?? []).filter(isOpen).sort();
-    const openChildren = (childrenOf.get(it.id) ?? []).filter(isOpen).sort();
+  const inProgress = new Set<string>();
+  const judge = (id: string): Readiness => {
+    const done = out.get(id);
+    if (done) return done;
+    const it = byId.get(id)!;
+    const waitingOn = [...new Set(it.blocked_by ?? [])].filter((b) => b !== id && isOpen(b)).sort();
     const deferred = Boolean(it.defer_until && it.defer_until > today);
     const overdue = Boolean(it.due && it.due < today);
-    out.set(it.id, { id: it.id, deferred, waitingOn, openChildren, overdue, ready: !deferred && waitingOn.length === 0 });
-  }
+    let heldBy: Readiness["heldBy"];
+    const p = it.parent;
+    if (p && p !== id && isOpen(p) && byId.has(p)) {
+      if (inProgress.has(p)) heldBy = { id: p, reason: "cycle" };
+      else {
+        inProgress.add(id);
+        const pr = judge(p);
+        inProgress.delete(id);
+        if (!pr.ready) {
+          heldBy = pr.heldBy?.reason === "cycle" ? { id: p, reason: "cycle" }
+            : { id: p, reason: pr.waitingOn.length || pr.heldBy?.reason === "blocked" ? "blocked" : "deferred" };
+        }
+      }
+    }
+    const r: Readiness = { id, deferred, waitingOn, ...(heldBy ? { heldBy } : {}), overdue, ready: !deferred && waitingOn.length === 0 && !heldBy };
+    out.set(id, r);
+    return r;
+  };
+  for (const it of items) judge(it.id);
   return out;
 }
 
