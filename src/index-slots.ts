@@ -21,7 +21,7 @@ export const BUILDING_SUFFIX = "__building";
 export const ACTIVE_FILENAME = "active.json";
 export const META_FILENAME = "meta.json";
 export const MANIFEST_FILENAME = "catalog-manifest.json";
-export const CATALOG_VERSION = 2;
+export const CATALOG_VERSION = 3;
 
 const SLOT_RE = /^[a-z0-9][a-z0-9-]*$/;
 export const RESERVED_SLOT_NAMES: ReadonlySet<string> = new Set([LEGACY_SLOT, "previous"]);

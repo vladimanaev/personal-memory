@@ -459,7 +459,7 @@ export async function approveCandidate(opts: {
     if (!res.changed) {
       throw new BlockedCandidateError(
         `'${row.id}' could not be moved into '${row.graph}'`,
-        res.blockedBy?.ids ?? [],
+        [...(res.blockedBy?.ids ?? []), ...(res.danglingTaskRefs ?? [])],
       );
     }
     path = res.path!;
@@ -472,7 +472,7 @@ export async function approveCandidate(opts: {
     if (!res.changed) {
       throw new BlockedCandidateError(
         `'${row.id}' could not be copied into '${row.graph}'`,
-        res.blockedBy ?? [],
+        [...(res.blockedBy ?? []), ...(res.danglingTaskRefs ?? [])],
       );
     }
     path = res.path!;

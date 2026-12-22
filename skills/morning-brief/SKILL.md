@@ -61,6 +61,9 @@ against the CLI's total count line and say so in the brief if truncated.
 already `[resolved → id]` is settled and never reaches the brief, so no
 status filtering is needed on it.
 Rows tagged `⚠ overdue` are past their `due` date — surface those first.
+For "what can I do now", prefer `memory ready`: it already drops deferred and
+blocked items and orders overdue first, then priority, then due, then oldest.
+`open` hides deferred items by default.
 
 **Override sources** — each one exactly as the override describes.
 
@@ -109,9 +112,9 @@ nothing in memory".
 
 **Cap: at most 10 things to handle.** NEEDS YOU + OPEN LOOPS together show
 ≤10 items, after duplicates are merged, groups are collapsed and snoozed
-items are hidden (priorities and snoozes come from the override's triage
-source, if any — the CLI has no such fields). Rank them: priorities first, then due today, then due
-soonest. If more than 10 remain, the graph is unhealthy, not the week: show
+items are hidden (snoozes come from the override's triage source, if any; the CLI
+has `priority` and `defer_until`, and deferred items are already hidden). Rank them: overdue first, then
+priority (0 highest, unset ranks 2), then due today, then due soonest. If more than 10 remain, the graph is unhealthy, not the week: show
 the top 10, then one line, `⚠ GRAPH: <N> open items, cap is 10`, plus the
 likely causes with counts (unsettled todos with no `--follows` link,
 duplicates, booking trackers saved as todos). Stale items moved to PROBABLY

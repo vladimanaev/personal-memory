@@ -51,8 +51,13 @@ index files, and the entry paths that CLI output cites.
      stated deadline wins over an inferred one; with no signal, leave it
      unset rather than guess. Items past `due` show `⚠ overdue` in
      `memory open` — still open, never auto-settled. Backfill existing items
-     with `memory open --no-due` → read each cited file →
+     with `memory open --no-due --include-deferred` → read each cited file →
      `memory due <id> <YYYY-MM-DD>` where the text supports a date.
+   - `priority` / `defer` — for `todo` / `pending-decision` only: pass
+     `--priority 0-4` (0 highest) or `--defer-until YYYY-MM-DD` only when the
+     user states it ("this is urgent", "not before the 15th"). Never guess
+     either; unset is fine. Set later with `memory priority <id> <0-4|none>`
+     and `memory defer <id> <date|none>`.
    - `date` — ISO `YYYY-MM-DD`; default to today if not stated.
    - `people` — kebab-case slugs (e.g. `jane-doe`). **Reuse existing slugs** — run
      `memory people show "<name as the user said it>"` (resolves nicknames,

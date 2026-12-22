@@ -148,6 +148,13 @@ entry that carries them. Upgrade every machine that reads or writes a store
 The catalog of a new-format index slot gains three columns. It is rebuilt from
 the Markdown on the first read or write after upgrading; vectors are kept.
 
+## Task links: `blocked_by`, `parent`
+
+The catalog of a new-format index slot gains two more columns (`blocked_by`,
+`parent`; catalog version 3), so `move`, `promote` and the review queue see
+these links. It is rebuilt from the Markdown on the first read or write after
+upgrading; vectors are kept. Nothing in the entries is migrated.
+
 ## Vocabulary changes
 
 - The home graph is now named `default` (`--graph private` is now
@@ -202,3 +209,5 @@ New-format slots score their lexical leg exactly like the legacy index by
 default. `MEMORY_LEXICAL=fts` swaps in LanceDB's full-text index, which is faster
 but not yet rank-identical — the measurements and the decision are in
 [eval/fts-spike.md](eval/fts-spike.md).
+
+Switching one store back and forth between a binary with catalog version 3 and an older one rebuilds the catalog tables on each switch (each binary treats the other's version as stale). Vectors are kept; only the rebuild time is lost.

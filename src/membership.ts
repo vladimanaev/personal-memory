@@ -11,7 +11,8 @@ import {
   type CopyDrift,
   type StaleVariant,
 } from "./ingest.js";
-import { ensureStore, invalidateStoreCache, referencedIds, requireGraph, storeFor, validateContainment } from "./graphs.js";
+import { danglingTaskRefs, ensureStore, invalidateStoreCache, referencedIds, requireGraph, storeFor, validateContainment } from "./graphs.js";
+import { taskLinkIds } from "./tasks.js";
 import { linkTargets } from "./chains.js";
 import type { Catalog } from "./catalog.js";
 import { openCatalogForWrite, syncIndex } from "./store.js";
@@ -53,6 +54,8 @@ export interface CopyResult {
   changed: boolean;
   path?: string;
   blockedBy?: string[];
+  /** `blocked_by` / `parent` ids that name no entry: a shared graph must not carry them. */
+  danglingTaskRefs?: string[];
   index?: SyncStats;
   /** Set when `variantBody` was used: the home body hash it was approved against. */
   variantOf?: string;
@@ -93,7 +96,16 @@ export async function copyEntry(opts: {
     const t = byId.get(r);
     return t !== undefined && !t.graphs.includes(to);
   });
-  if (blockedBy.length > 0) return { id: entry.id, to, changed: false, blockedBy };
+  const dangling = danglingTaskRefs(byId, entry);
+  if (blockedBy.length > 0 || dangling.length > 0) {
+    return {
+      id: entry.id,
+      to,
+      changed: false,
+      ...(blockedBy.length ? { blockedBy } : {}),
+      ...(dangling.length ? { danglingTaskRefs: dangling } : {}),
+    };
+  }
 
   await ensureStore(to);
   await commitMemoryRepo(`Checkpoint before copy: ${entry.id}`, storeFor(to).dir);
@@ -120,6 +132,8 @@ export interface MoveResult {
   path?: string;
   removedFrom?: string[];
   blockedBy?: { kind: "refs" | "referrers"; ids: string[] };
+  /** `blocked_by` / `parent` ids that name no entry: a shared graph must not carry them. */
+  danglingTaskRefs?: string[];
   index?: SyncStats;
 }
 
@@ -158,8 +172,15 @@ export async function moveEntry(opts: { id: string; to: string }): Promise<MoveR
       const t = byId.get(r);
       return t !== undefined && !t.graphs.includes(to);
     });
-    if (violators.length > 0) {
-      return { id: entry.id, to, changed: false, blockedBy: { kind: "refs", ids: violators } };
+    const dangling = danglingTaskRefs(byId, entry);
+    if (violators.length > 0 || dangling.length > 0) {
+      return {
+        id: entry.id,
+        to,
+        changed: false,
+        ...(violators.length ? { blockedBy: { kind: "refs" as const, ids: violators } } : {}),
+        ...(dangling.length ? { danglingTaskRefs: dangling } : {}),
+      };
     }
   }
   const leaving = entry.graphs.filter((g) => g !== to);
@@ -216,6 +237,8 @@ export interface RemoveResult {
   graphs: string[];
   blockedBy?: string[];
   followers?: string[];
+  /** Entries whose `blocked_by` / `parent` name the removed id (the link will dangle). */
+  taskDependents?: string[];
   index?: SyncStats;
 }
 
@@ -230,6 +253,7 @@ export async function removeEntry(id: string): Promise<RemoveResult> {
     return { id, paths: [], graphs: target.graphs, blockedBy: sortedIds(referrers) };
   }
   const followers = sortedIds(refs.filter((e) => linkTargets(e).includes(id)));
+  const taskDependents = sortedIds(refs.filter((e) => taskLinkIds(e).includes(id)));
 
   for (const g of target.graphs) {
     await commitMemoryRepo(`Checkpoint before remove: ${id}`, storeFor(g).dir);
@@ -240,7 +264,7 @@ export async function removeEntry(id: string): Promise<RemoveResult> {
   for (const g of target.graphs) {
     await commitMemoryRepo(`Remove memory: ${id}`, storeFor(g).dir);
   }
-  return { id, paths, graphs: target.graphs, followers, index };
+  return { id, paths, graphs: target.graphs, followers, taskDependents, index };
 }
 
 export interface DeleteGraphResult {

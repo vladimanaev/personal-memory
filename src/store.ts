@@ -109,7 +109,21 @@ export const HEADER_BACKFILL_BATCH = 500;
  * unchanged is copied instead of re-embedded — `index --build` reuses the
  * active slot's vectors this way. `undefined` means "embed this text".
  */
-export type VectorSource = (rowKey: string) => number[] | undefined;
+export type VectorSource = (rowKey: string, text?: string) => number[] | undefined;
+
+/**
+ * A VectorSource over rows already stored in a slot: the old vector is
+ * returned only when the freshly built text is byte-identical to the stored
+ * text, so a changed text can never be served a stale vector.
+ */
+function storedVectorSource(rows: { key: string; text: string; vector: unknown }[]): VectorSource {
+  const byKey = new Map(rows.map((r) => [r.key, r]));
+  return (key, text) => {
+    const r = byKey.get(key);
+    if (!r || text === undefined || r.text !== text || !r.vector) return undefined;
+    return Array.from(r.vector as ArrayLike<number>);
+  };
+}
 
 /** Same filter columns as the chunk table so `whereClause` prefilters apply. */
 export interface HeaderRecord {
@@ -131,7 +145,7 @@ export async function headerRecordsFor(
   reuse?: VectorSource,
 ): Promise<HeaderRecord[]> {
   const texts = entries.map(headerText);
-  const vectors: (number[] | undefined)[] = entries.map((e) => reuse?.(e.id));
+  const vectors: (number[] | undefined)[] = entries.map((e, i) => reuse?.(e.id, texts[i]!));
   const missing = vectors.flatMap((v, i) => (v ? [] : [i]));
   if (missing.length > 0) {
     const fresh = await embedder.embed(missing.map((i) => texts[i]!));
@@ -231,7 +245,7 @@ export async function recordsFor(
     const hash = hashEntry(e);
     chunkEntry(e).forEach((text, chunkIndex) => {
       const rowId = chunkRowId(e.id, chunkIndex);
-      pending.push({ entry: e, rowId, chunkIndex, text, hash, vector: reuse?.(rowId) });
+      pending.push({ entry: e, rowId, chunkIndex, text, hash, vector: reuse?.(rowId, text) });
     });
   }
   const missing = pending.filter((p) => !p.vector);
@@ -296,8 +310,8 @@ export function unknownKeyCounts(entries: MemoryEntry[]): Record<string, number>
  * slots hold it; rows are keyed by entry id, never reused wholesale, because
  * graph membership is not covered by the content hash.
  */
-type RecordSource = (changed: MemoryEntry[]) => Promise<MemoryRecord[]>;
-type HeaderSource = (changed: MemoryEntry[]) => Promise<HeaderRecord[]>;
+type RecordSource = (changed: MemoryEntry[], reuse?: VectorSource) => Promise<MemoryRecord[]>;
+type HeaderSource = (changed: MemoryEntry[], reuse?: VectorSource) => Promise<HeaderRecord[]>;
 
 /**
  * A format-2 slot whose persisted catalog version is not the current one. Its
@@ -363,13 +377,29 @@ async function syncSlotVectors(
   const removedIds = [...existing.keys()].filter((id) => !wanted.has(id));
   const unchanged = entries.length - changed.length;
 
+  // A frontmatter-only change that is not part of the embedded text flips the
+  // hash but not the chunk text: read the changed entries' OLD rows first so
+  // identical text keeps its vector. This slot's own rows only, and never
+  // after a force (embedder/version change or explicit): those vectors are
+  // stale by definition. The embedder id/dim already match meta here.
+  const changedIds = changed.map((e) => e.id);
+  let chunkReuse: VectorSource | undefined;
+  if (table && !force && changedIds.length > 0) {
+    const old = (await table
+      .query()
+      .where(`id IN (${sqlList(changedIds)})`)
+      .select(["rowId", "text", "vector"])
+      .toArray()) as { rowId: string; text: string; vector: unknown }[];
+    chunkReuse = storedVectorSource(old.map((r) => ({ key: r.rowId, text: r.text, vector: r.vector })));
+  }
+
   // Remove stale + changed rows before re-adding changed ones.
   const toDelete = [...new Set([...removedIds, ...changed.map((e) => e.id)])];
   if (table && toDelete.length > 0) {
     await table.delete(`id IN (${sqlList(toDelete)})`);
   }
 
-  const newRecords = changed.length ? await opts.records(changed) : [];
+  const newRecords = changed.length ? await opts.records(changed, chunkReuse) : [];
   if (newRecords.length > 0) {
     const rows = newRecords as unknown as Record<string, unknown>[];
     if (!table) {
@@ -385,7 +415,18 @@ async function syncSlotVectors(
   // (or nothing, until the backfill reaches them).
   const headers = await openHeaders(db);
   if (headers && removedIds.length > 0) await headers.delete(`id IN (${sqlList(removedIds)})`);
-  if (changed.length > 0 && headerLegEnabled()) await upsertHeaders(db, await opts.headers(changed));
+  if (changed.length > 0 && headerLegEnabled()) {
+    let headerReuse: VectorSource | undefined;
+    if (headers && !force) {
+      const old = (await headers
+        .query()
+        .where(`id IN (${sqlList(changedIds)})`)
+        .select(["id", "text", "vector"])
+        .toArray()) as { id: string; text: string; vector: unknown }[];
+      headerReuse = storedVectorSource(old.map((r) => ({ key: r.id, text: r.text, vector: r.vector })));
+    }
+    await upsertHeaders(db, await opts.headers(changed, headerReuse));
+  }
 
   if (format === 1) {
     await writeLegacyMeta(dir, { embedderId: embedder.id, dim: embedder.dim, indexVersion: INDEX_VERSION });
@@ -433,18 +474,18 @@ export async function syncIndex(
   // One embedding pass for all slots: rows are computed on first demand and
   // replayed per entry id afterwards.
   const chunkMemo = new Map<string, MemoryRecord[]>();
-  const records: RecordSource = async (changed) => {
+  const records: RecordSource = async (changed, reuse) => {
     const missing = changed.filter((e) => !chunkMemo.has(e.id));
     if (missing.length > 0) {
       for (const e of missing) chunkMemo.set(e.id, []);
-      for (const r of await recordsFor(missing, embedder)) chunkMemo.get(r.id)!.push(r);
+      for (const r of await recordsFor(missing, embedder, reuse)) chunkMemo.get(r.id)!.push(r);
     }
     return changed.flatMap((e) => chunkMemo.get(e.id) ?? []);
   };
   const headerMemo = new Map<string, HeaderRecord>();
-  const headers: HeaderSource = async (changed) => {
+  const headers: HeaderSource = async (changed, reuse) => {
     const missing = changed.filter((e) => !headerMemo.has(e.id));
-    if (missing.length > 0) for (const r of await headerRecordsFor(missing, embedder)) headerMemo.set(r.id, r);
+    if (missing.length > 0) for (const r of await headerRecordsFor(missing, embedder, reuse)) headerMemo.set(r.id, r);
     return changed.flatMap((e) => {
       const r = headerMemo.get(e.id);
       return r ? [r] : [];

@@ -30,7 +30,7 @@ export const FTS_INDEX_OPTIONS = {
 
 /** Every `CatalogEntryRow` column except `lex` — what a meta read selects. */
 export const META_COLUMNS: readonly string[] = Object.freeze([
-  "id", "date", "updated", "type", "title", "people", "teams", "tags", "graphs", "follows", "closes", "drops", "replaces", "sources", "source_ids", "hash", "home_path", "paths_json", "len", "chunks",
+  "id", "date", "updated", "type", "title", "people", "teams", "tags", "graphs", "follows", "closes", "drops", "replaces", "blocked_by", "parent", "sources", "source_ids", "hash", "home_path", "paths_json", "len", "chunks",
 ]);
 
 export function entryRowFor(e: MemoryEntry, root: string): CatalogEntryRow {
@@ -51,6 +51,8 @@ export function entryRowFor(e: MemoryEntry, root: string): CatalogEntryRow {
     closes: packList(e.closes),
     drops: packList(e.drops),
     replaces: packList(e.replaces),
+    blocked_by: packList(e.blocked_by),
+    parent: e.parent ?? "",
     sources: packList(e.sources),
     source_ids: packList(e.source_ids),
     hash: hashEntry(e),
@@ -84,6 +86,7 @@ export function metaFromRow(row: Omit<CatalogEntryRow, "lex">, root: string): Ca
   const closes = unpackList(row.closes);
   const drops = unpackList(row.drops);
   const replaces = unpackList(row.replaces);
+  const blockedBy = unpackList(row.blocked_by);
   const sourceIds = unpackList(row.source_ids);
   const paths: Record<string, string> = {};
   for (const [g, p] of Object.entries(JSON.parse(row.paths_json) as Record<string, string>)) paths[g] = join(root, p);
@@ -102,6 +105,8 @@ export function metaFromRow(row: Omit<CatalogEntryRow, "lex">, root: string): Ca
     ...(closes.length ? { closes } : {}),
     ...(drops.length ? { drops } : {}),
     ...(replaces.length ? { replaces } : {}),
+    ...(blockedBy.length ? { blocked_by: blockedBy } : {}),
+    ...(row.parent ? { parent: row.parent } : {}),
     ...(sourceIds.length ? { source_ids: sourceIds } : {}),
     hash: row.hash,
     path: join(root, row.home_path),

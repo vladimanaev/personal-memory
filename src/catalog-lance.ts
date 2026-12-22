@@ -8,6 +8,7 @@ import { listGraphStores, type Store } from "./graphs.js";
 import { bm25Scores, buildLexicalFromTokens, tokenize, type LexicalIndex } from "./lexical.js";
 import { applyFilters, SLUG_RE, whereClause, type SearchFilters } from "./ranking.js";
 import { linkTargets, type ChainSource } from "./chains.js";
+import { taskLinkIds } from "./tasks.js";
 import { FrontmatterSchema, type CatalogEntryRow, type MemoryEntry } from "./schema.js";
 
 type MetaRow = Omit<CatalogEntryRow, "lex">;
@@ -90,8 +91,12 @@ export class LanceCatalog implements Catalog {
 
   async referrers(id: string): Promise<CatalogEntryMeta[]> {
     if (!SLUG_RE.test(id)) return [];
-    const rows = await this.rows([...LINK_COLUMNS, "sources"].map((c) => `${c} LIKE '%|${id}|%'`).join(" OR "));
-    return this.metas(rows).filter((m) => linkTargets(m).includes(id) || (m.sources?.includes(id) ?? false));
+    const rows = await this.rows(
+      [...LINK_COLUMNS, "sources", "blocked_by"].map((c) => `${c} LIKE '%|${id}|%'`).join(" OR ") + ` OR parent = '${id}'`,
+    );
+    return this.metas(rows).filter(
+      (m) => linkTargets(m).includes(id) || (m.sources?.includes(id) ?? false) || taskLinkIds(m).includes(id),
+    );
   }
 
   async bySourceIds(ids: string[]): Promise<CatalogEntryMeta[]> {

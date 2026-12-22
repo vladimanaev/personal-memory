@@ -37,13 +37,21 @@ tags: [roadmap, partnership]
 source_ids: [slack:C0123ABCD:1700000000.0012]
 follows: [2026-06-20-acme-partnership-pending]
 due: 2026-07-03
+priority: 1
+defer_until: 2026-07-10
+blocked_by: [2026-06-25-legal-review]
+parent: 2026-06-20-acme-launch
+delegated_to: jane-doe
 ```
 
 `id` is derived from the date and title. `source_ids` is what makes re-ingesting
 the same Slack thread or email idempotent. `people`, `teams` and `tags` are
 slugs, and reusing an existing slug matters more than picking a pretty one —
 `memory slugs list` shows the vocabulary in use. `due` is optional and applies
-only to `todo` and `pending-decision` entries. A key this version does not know
+only to `todo` and `pending-decision` entries. So do `priority` (0-4, 0 highest),
+`defer_until`, `blocked_by` (entry ids), `parent` (one entry id) and
+`delegated_to` (a free reference). None of them is indexed as text. They decide
+what `memory ready` returns; see [cli.md](cli.md#priority-deferral-and-dependencies). A key this version does not know
 is kept as read and written back by every rewrite, so a field added by a newer
 version survives an older one; known keys are validated as strictly as ever.
 An unquoted date in such a key comes back as the same date (`2026-07-01`), a
