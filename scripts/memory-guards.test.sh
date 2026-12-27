@@ -119,6 +119,132 @@ both_write_bash_case deny "python3 -c \"open('memory/entries/2026/01/x.md','w').
 both_write_bash_case deny "perl -pi -e s/a/b/ memory/entries/2026/01/x.md"
 both_write_bash_case deny "node -e \"require('fs').writeFileSync('memory/graphs/queue.json','[]')\""
 both_write_bash_case allow "node -e \"console.log(1)\""
+# Integrity guard: the protected-path test reads the FULL text; the write-shape test reads the command with harmless
+# redirects, comments and quoted text blanked (a double-quoted string that holds $( or a backtick is kept).
+# reads that mention a store in a quoted pattern or body, with harmless redirects, are not writes
+both_write_bash_case allow 'cd ~/code/repo && npx tsx src/cli.ts recall "q one" "q two" --person x -k 15 2>/dev/null | grep -E "^- |memory/entries|⤷" | head -60'
+both_write_bash_case allow 'npx tsx src/cli.ts recall "q" --since 2026-11-11 --type meeting 2>&1 | grep -v dtype | grep -E '\''^- |memory/entries'\'' | head -20'
+both_write_bash_case allow 'npx tsx src/cli.ts recall "q" --person p 2>/dev/null | grep -iE "http|^- |memory/entries"'
+both_write_bash_case allow 'npx tsx src/cli.ts people show some-person 2>&1 | head -8; npx tsx src/cli.ts recall "x" -k 5 2>&1'
+both_write_bash_case allow 'cd ~/code/repo && head -c 2500 memory/entries/2026/11/x.md'
+both_write_bash_case allow 'cd ~/code/repo && ls memory/entries/2026/11/ 2>/dev/null >/dev/null; npx tsx src/cli.ts recall "q"'
+both_write_bash_case allow 'cd ~/code/repo && head -30 memory/entries/2026/10/x.md; git log --oneline -3 -- memory'
+both_write_bash_case allow 'cat memory/entries/2026/10/x.md; npx tsx src/cli.ts recall "q" 2>&1'
+both_write_bash_case allow 'cat memory/entries/a.md >/dev/null'
+both_write_bash_case allow 'grep -c x memory/entries/a.md 2>&1 | head'
+both_write_bash_case allow 'sed -n 1,5p memory/entries/a.md'
+both_write_bash_case allow 'sed -n 1,5p memory/entries/a.md | grep -i x'
+both_write_bash_case allow 'git log --oneline -- memory/entries | head'
+# the sanctioned CLI (add --update), whatever its quoted arguments say; "add " is not the verb "dd "
+both_write_bash_case allow 'cd ~/code/repo && f=memory/entries/2026/10/x.md && npx tsx src/cli.ts add --update x --type decision --title "T" --body "a > memory/entries/b; node y; cp a b"'
+both_write_bash_case allow 'cd ~/code/repo && npx tsx src/cli.ts add --update x --type todo --people a,b --title "Set up a weekly > sync" --body "see memory/entries/y and tee z" 2>&1 | tail -3'
+both_write_bash_case allow 'cd ~/code/repo && npx tsx src/cli.ts add --title t --body '\''mentions rm memory/entries/a and node b'\'
+both_write_bash_case allow 'npx tsx src/cli.ts add --title t --body "multi
+line > body, it'\''s about memory/entries
+and cp"'
+both_write_bash_case allow 'echo "see memory/entries/a.md" | head'
+# a runner or interpreter at the END of a command or fed by < / | is a write when a store path is in the text
+both_write_bash_case deny "echo 'rm memory/entries/a.md' | sh"
+both_write_bash_case deny "echo 'rm memory/entries/a.md' | bash"
+both_write_bash_case deny "printf 'open(\"memory/entries/a.md\",\"w\")' | python3"
+both_write_bash_case deny 'python3<<'\''EOF'\''
+open('\''memory/entries/a.md'\'','\''w'\'').write('\''x'\'')
+EOF'
+both_write_bash_case deny 'bash<<'\''EOF'\''
+rm memory/entries/a.md
+EOF'
+both_write_bash_case deny "sh <<< 'rm memory/entries/a.md'"
+both_write_bash_case deny '\rm memory/entries/a.md'
+both_write_bash_case deny 'rm memory/\entries/a.md'
+both_write_bash_case deny 'rm memory/./entries/a.md'
+both_write_bash_case deny 'unlink memory/entries/a.md'
+both_write_bash_case deny 'shred -u memory/entries/a.md'
+# `.index` is a store only as a path component, not as `.indexOf(` or `search.index.ts`
+both_write_bash_case allow 'node -e "console.log([1,2].indexOf(2))"'
+both_write_bash_case allow "python3 -c 'import pandas as pd; print(pd.DataFrame().index)'"
+both_write_bash_case allow 'grep -n "\.indexOf(" src/a.ts > /tmp/hits.txt'
+both_write_bash_case allow 'cp src/search.index.ts /tmp/'
+both_write_bash_case allow 'cat src/foo.index.ts > /tmp/out.txt'
+both_write_bash_case deny 'rm -rf .index'
+both_write_bash_case deny 'rm -rf ./.index/'
+both_write_bash_case deny 'echo x > .index/a'
+both_write_bash_case deny 'cp a ~/code/repo/.index/b'
+# real writes stay denied, with or without harmless redirects, wherever they sit in a chain
+both_write_bash_case deny 'echo x > memory/entries/a.md'
+both_write_bash_case deny 'echo x >memory/entries/a.md 2>/dev/null'
+both_write_bash_case deny 'echo x > memory/entries/a.md 2>/dev/null'
+both_write_bash_case deny 'echo x > memory/entries/a.md > /dev/null'
+both_write_bash_case deny 'echo x >> "memory/entries/a.md"'
+both_write_bash_case deny 'echo x >| memory/entries/a.md'
+both_write_bash_case deny 'echo x &> memory/entries/a.md'
+both_write_bash_case deny 'echo x >& memory/entries/a.md'
+both_write_bash_case deny 'cat <<< "x" > memory/entries/a.md'
+both_write_bash_case deny 'cp a memory/entries/b'
+both_write_bash_case deny 'cp a memory/entries/b 2>&1'
+both_write_bash_case deny 'cp -t memory/entries a.md'
+both_write_bash_case deny 'mv -t memory/entries a.md'
+both_write_bash_case deny 'install -t memory/entries a.md'
+both_write_bash_case deny 'ln -s /tmp/a.md memory/entries/a.md'
+both_write_bash_case deny 'rsync -a /tmp/x/ memory/entries/'
+both_write_bash_case deny 'git checkout -- memory/entries/a.md'
+both_write_bash_case deny 'git restore memory/entries/a.md'
+both_write_bash_case deny 'patch memory/entries/a.md < /tmp/p.diff'
+both_write_bash_case deny 'rm memory/entries/a.md'
+both_write_bash_case deny 'rm -rf .index'
+both_write_bash_case deny 'rm -rf .index/'
+both_write_bash_case deny 'sed -i s/a/b/ memory/entries/a.md'
+both_write_bash_case deny 'sed -n -i s/a/b/ memory/entries/a.md'
+both_write_bash_case deny 'sed -E -i s/a/b/ memory/entries/a.md'
+both_write_bash_case deny 'perl -i -pe s/a/b/ memory/entries/a.md'
+both_write_bash_case deny 'tee memory/entries/x </dev/null'
+both_write_bash_case deny 'echo x | tee -a memory-graphs/g/entries/a.md'
+both_write_bash_case deny 'touch memory/entries/2026/a.md'
+both_write_bash_case deny 'dd if=a of=memory/entries/b'
+both_write_bash_case deny 'find memory/entries -name x -delete'
+both_write_bash_case deny "find memory/entries -name '*.tmp' | xargs rm"
+both_write_bash_case deny 'echo memory/entries/a.md | xargs rm'
+both_write_bash_case deny "awk '{print > \"memory/entries/a.md\"}' /tmp/a"
+both_write_bash_case deny 'bash -c "rm memory/entries/a.md"'
+both_write_bash_case deny "sh -c 'echo x > memory/entries/a.md'"
+both_write_bash_case deny 'eval "rm memory/entries/a.md"'
+both_write_bash_case deny 'echo "$(rm memory/entries/a.md)"'
+both_write_bash_case deny 'echo "`rm memory/entries/a.md`"'
+both_write_bash_case deny 'npx tsx src/cli.ts add --title t --body "$(rm memory/entries/a.md)"'
+both_write_bash_case deny 'echo x > memory/"entries"/a.md'
+both_write_bash_case deny 'echo x > memory"/entries/a.md"'
+both_write_bash_case deny 'echo x > memory//entries/a.md'
+both_write_bash_case deny 'python3 - <<'\''EOF'\''
+open('\''memory/entries/2026/12/x.md'\'','\''w'\'').write('\''hi'\'')
+EOF'
+both_write_bash_case deny 'node <<'\''EOF'\''
+require('\''fs'\'').writeFileSync('\''memory/entries/x.md'\'','\''hi'\'')
+EOF'
+both_write_bash_case deny 'bash <<'\''EOF'\''
+rm memory/entries/a.md
+EOF'
+both_write_bash_case deny 'cat <<'\''EOF'\'' | python3
+open('\''memory/entries/x.md'\'','\''w'\'').write('\''hi'\'')
+EOF'
+both_write_bash_case deny 'echo hi # it'\''s fine
+rm memory/entries/a.md'
+both_write_bash_case deny "echo \$'\\'' ; rm memory/entries/a.md ; echo \$'\\''"
+both_write_bash_case deny 'echo "unterminated ; rm memory/entries/a.md'
+both_write_bash_case deny 'rm \
+memory/entries/a.md'
+both_write_bash_case deny 'cat a >/dev/null.md; echo y > memory/entries/z'
+# a chain: the CLI, then a write
+both_write_bash_case deny 'npx tsx src/cli.ts recall x; rm memory/entries/a.md'
+both_write_bash_case deny 'npx tsx src/cli.ts add --title t --body b; rm memory/entries/x'
+both_write_bash_case deny 'npx tsx src/cli.ts add --title t --body b && cp a memory/entries/b'
+both_write_bash_case deny 'npx tsx src/cli.ts recall x | xargs rm memory/entries/a.md'
+both_write_bash_case deny 'cd ~/code/repo && npx tsx src/cli.ts add --title t --body "y" && rm memory/entries/a.md'
+both_write_bash_case deny 'npx tsx src/cli.ts add --title t --body b > memory/entries/a.md'
+# queue.json and the golden set
+both_write_bash_case deny 'echo x > memory/graphs/queue.json'
+both_write_bash_case deny 'echo x >> memory/graphs/queue.json 2>/dev/null'
+both_write_bash_case deny 'truncate -s0 memory/eval/golden.json'
+both_write_bash_case deny 'echo x>memory/eval/x'
+both_write_bash_case allow 'cat memory/graphs/queue.json 2>/dev/null | head'
 both_write_bash_case allow "npx tsx src/cli.ts queue list --graph team-x"
 
 echo "== write guard: the review queue is CLI-only, the rest of its directory is not =="
@@ -164,6 +290,167 @@ bash_case deny 'grep -rli "jane doe" . | head -20'
 bash_case deny 'rg jane | sort | uniq'
 bash_case deny 'npm test && grep -rn jane .'
 bash_case deny 'grep -rli "jane" . 2>&1 | head -2'
+
+echo
+echo "== search guard: recursion needs a REAL flag, scope needs a real target (both hook copies) =="
+# Regression: `grep -o 'x' ~/.cache/some-board/outputs/t/f.md` was denied as an
+# "unscoped recursive search" because the loose match saw an "r" ("board") after
+# a " -", and `grep -o x file.md` because a bare filename counted as a sweep.
+both_search_bash_case allow "grep -o 'x' some/dir/board.md"
+both_search_bash_case allow "grep -o 'x' ~/.cache/some-board/outputs/t/f.md"
+both_search_bash_case allow 'grep -o x file.md'
+both_search_bash_case allow 'grep -c foo notes.txt'
+both_search_bash_case allow 'grep --regexp=r file.txt'
+both_search_bash_case allow 'grep -n -e r file.txt'
+both_search_bash_case allow 'grep -m 3 recall report.txt'
+both_search_bash_case allow 'git grep -n recall'
+both_search_bash_case allow 'ls -la'
+# Recursive, but aimed at a path with a slash.
+both_search_bash_case allow 'grep -r --regexp=foo src/'
+both_search_bash_case allow 'grep --include=*.ts -rn foo src/'
+# Real recursion / no usable target stays a sweep.
+both_search_bash_case deny 'grep --context -r jane .'
+both_search_bash_case deny 'grep --deref jane .'
+both_search_bash_case deny 'ggrep -rn jane .'
+both_search_bash_case deny 'ugrep -rn jane .'
+both_search_bash_case deny 'grep -r"jane" .'
+both_search_bash_case deny "grep -r'jane' ."
+both_search_bash_case deny 'grep -rA2 jane .'
+both_search_bash_case deny 'grep -rC3 jane .'
+both_search_bash_case deny 'grep -rm1 jane .'
+both_search_bash_case deny 'grep "-r" jane .'
+both_search_bash_case deny "grep '--rec' jane ."
+both_search_bash_case deny 'ls -lTR'
+both_search_bash_case deny 'fd -u jane'
+both_search_bash_case deny 'grep -rn jane .'
+both_search_bash_case deny 'grep -R jane'
+# a pipe INSIDE a quoted pattern is regex alternation, not a pipeline: the path after it still scopes the search
+both_search_bash_case allow "grep -rlnE 'Google Chrome|chromium' ~/.claude/workflows ~/code/my-memory/skills 2>/dev/null"
+both_search_bash_case allow 'grep -rnE "foo|bar" /Users/x/code/my-memory/skills/some-skill/ | cut -c1-200'
+both_search_bash_case deny  "grep -rli 'jane|doe' . | head"
+both_search_bash_case deny  "grep -rn 'x|y' ~/code/my-memory/memory/"
+# an unquoted backslash escapes the next character: an apostrophe or quote there opens no quote, and the pipe after it still ends the search part
+both_search_bash_case deny  "rg don\\'t | sed s/a/b/"
+both_search_bash_case deny  "rg say\\\"hi | sed 's/a/b/'"
+both_search_bash_case deny 'grep --recursive jane'
+both_search_bash_case deny 'grep --dereference-recursive jane .'
+both_search_bash_case deny 'grep -nri jane .'
+both_search_bash_case deny 'grep -Rl jane'
+both_search_bash_case deny 'grep -d recurse jane .'
+both_search_bash_case deny 'grep --directories=recurse jane'
+both_search_bash_case deny 'grep -e jane -r'
+both_search_bash_case deny 'grep -rn jane some-dir-that-is-not-a-file'
+both_search_bash_case deny 'ls -R'
+# a quoted or escaped recursion flag reaches the shell as -r / -R / --recursive: still a sweep
+both_search_bash_case deny "grep -''r jane ."
+both_search_bash_case deny 'grep -\r jane .'
+both_search_bash_case deny 'grep -"r" jane .'
+both_search_bash_case deny 'grep --"rec"ursive jane .'
+both_search_bash_case deny "grep -i -''R jane"
+both_search_bash_case deny "ls -''R"
+# ...while a quoted pattern (or an r inside one) in a plain scoped grep still passes
+both_search_bash_case allow "grep -n 'jane' src/a.ts"
+both_search_bash_case allow 'grep -i "r" src/a.ts'
+both_search_bash_case allow "grep -n \"it's\" src/a.ts"
+both_search_bash_case allow 'grep -n "a\r" src/a.ts'
+both_search_bash_case allow "ls -l 'src dir'"
+# `ag` is a sweeper only as a command word: "tag " must not count
+both_search_bash_case allow "git tag v1 -m 'release notes' && cat README.md"
+both_search_bash_case allow "git tag -a v2 -m 'x'; head -3 src/a.ts"
+both_search_bash_case deny 'ag jane'
+both_search_bash_case deny 'echo x; ag -l jane .'
+both_search_bash_case deny '/usr/bin/ag jane .'
+both_search_bash_case deny "cd . && ag jane"
+both_search_bash_case deny 'x=`ag jane`'
+both_search_bash_case deny 'echo x
+ag jane'
+# the recursion strip must stay linear: a ~20 KB command full of quotes and backslashes (bash 3.2 `${v//x/}` took 31 s on 9 KB)
+perf_filler="$(head -c 20000 /dev/zero | tr '\0' 'a' | sed 's/aaaaaaaaa/aa"a\\aa'"'"'aa /g')"
+perf_t0=$SECONDS
+both_search_bash_case allow "grep -n x src/a.ts; echo $perf_filler"
+checks=$((checks + 1))
+if [ $((SECONDS - perf_t0)) -le 3 ]; then
+  echo "  ✓ search guards: a 20 KB quote-heavy command is fast"
+else
+  echo "  ✗ search guards: a 20 KB quote-heavy command took $((SECONDS - perf_t0))s (want <= 3)"
+  failures=$((failures + 1))
+fi
+# a `cli.ts` word does not pass a command: only the CLI alone (with harmless redirects and read-only filters) does
+both_search_bash_case deny 'cat memory/entries/a.md # cli.ts'
+both_search_bash_case deny 'grep -rn jane . | head -5; npx tsx src/cli.ts recall x'
+both_search_bash_case deny 'npx tsx src/cli.ts recall x; cat memory/entries/a.md'
+both_search_bash_case deny 'npx tsx src/cli.ts recall x | grep jane memory/entries/a.md'
+both_search_bash_case deny 'npx tsx src/cli.ts recall x | cat memory/entries/a.md'
+both_search_bash_case deny 'ls memory/entries # src/cli.ts'
+both_search_bash_case deny 'echo $(cat memory/entries/a.md) src/cli.ts'
+both_search_bash_case allow 'npx tsx src/cli.ts recall "q one" "q two" --person x -k 15'
+# `cd X &&` counts only when X is this repo's root
+both_search_bash_case allow "cd $repo_root && "'npx tsx src/cli.ts recall "q one" "q two" --person x -k 15 2>/dev/null | grep -E "^- |memory/entries|⤷" | head -60'
+both_search_bash_case allow "cd $repo_root/ && "'npx tsx src/cli.ts recall "q" --since 2026-11-11 --type meeting 2>/dev/null | grep -E '\''^- |memory/entries'\'' | head -20'
+both_search_bash_case deny 'cd /tmp/evil && npx tsx src/cli.ts recall x | grep -E "memory/entries"'
+both_search_bash_case deny 'cd ~/elsewhere && npx tsx src/cli.ts recall x | grep -E "memory/entries"'
+# the CLI shape is strict about quoting tricks, env prefixes and grep options
+both_search_bash_case deny 'npx tsx src/cli.ts recall $'\''\'\'' ; grep -rn jane . ; \'\'
+both_search_bash_case deny 'npx tsx src/cli.ts recall $'\''\'\'' ; cat memory/entries/a.md ; \'\'
+both_search_bash_case deny 'npx tsx src/cli.ts recall "${x=a[\$(cat memory/entries/a.md >/tmp/o)]}" $[x]'
+both_search_bash_case deny 'npx tsx src/cli.ts recall x | grep -ejane memory/entries/*'
+both_search_bash_case deny 'npx tsx src/cli.ts recall x | grep -ijane memory/entries/2026/12/a.md'
+both_search_bash_case deny 'npx tsx src/cli.ts recall x | grep -f memory/x'
+both_search_bash_case deny 'npx tsx src/cli.ts recall x | grep -rn jane memory'
+both_search_bash_case deny 'npx tsx src/cli.ts recall x | sed -n '\''1p;w memory/entries/x'\'
+both_search_bash_case deny 'VAR=$(cat memory/entries/a.md) tsx src/cli.ts recall x'
+both_search_bash_case deny "X='a' tsx src/cli.ts recall x | grep memory/entries"
+both_search_bash_case deny "NODE_OPTIONS='--import=data:text/javascript,import fs from \"fs\"' npx tsx src/cli.ts recall x | grep memory/entries"
+both_search_bash_case deny 'BASH_ENV=/tmp/x npx tsx src/cli.ts recall x | grep memory/entries'
+both_search_bash_case allow 'TZ=UTC npx tsx src/cli.ts recall x | grep -c memory'
+both_search_bash_case allow 'npx tsx src/cli.ts recall x | grep -iE "a|b" | head -5'
+both_search_bash_case allow 'npx tsx src/cli.ts recall x | grep -A 3 foo | tail -n 5'
+both_search_bash_case allow 'npx tsx src/cli.ts recall x | grep -e foo -e bar'
+both_search_bash_case allow 'npx tsx src/cli.ts recall x | grep -c memory'
+both_search_bash_case allow 'npx tsx src/cli.ts recall "q" -k 8 --since 2026-10-15 2>&1 | grep -v dtype | grep -iE "http|^- |memory/entries" | head -12'
+both_search_bash_case allow 'npx tsx src/cli.ts recall "q" 2>&1 | grep -E "memory/entries" | sed -n '\''1,5p'\'
+both_search_bash_case allow 'npx tsx src/cli.ts person some-person 2>&1 | tail -8'
+both_search_bash_case allow 'npx tsx src/cli.ts list --type todo | wc -l'
+# a known non-store directory exempts a sweep only as the TARGET token, never as an option value or after an explicit `.`
+both_search_bash_case deny 'grep -rn jane . --exclude-dir=node_modules'
+both_search_bash_case deny 'grep -rn jane . --exclude-dir=src'
+both_search_bash_case deny "rg jane -g '!node_modules'"
+both_search_bash_case deny "rg jane --glob '!docs'"
+both_search_bash_case deny 'npx tsx src/cli.ts recall x && grep -rn jane .'
+both_search_bash_case deny 'grep -rn jane --exclude-dir src'
+both_search_bash_case allow 'grep -rn foo src'
+both_search_bash_case allow 'rg foo skills'
+both_search_bash_case allow 'grep -rn foo src/ skills/'
+both_search_bash_case allow 'grep -rn foo ~/.claude/workflows'
+both_search_bash_case deny 'ls -lR'
+both_search_bash_case deny 'rg jane'
+both_search_bash_case deny 'rg -g "*.md" jane'
+both_search_bash_case deny 'find . -name x'
+both_search_bash_case deny 'find -name x'
+both_search_bash_case deny 'bash -c "grep -rn jane ."'
+both_search_bash_case deny 'cd x && grep -rn jane'
+# Naming the store is still Stage 2a, recursive or not.
+both_search_bash_case deny 'grep x memory/entries/a.md'
+both_search_bash_case deny 'grep -o x memory/entries/a.md'
+
+# Cost must stay linear: a 100 KB command that reaches Stage 2 must finish well
+# inside the hook timeout (the old char-by-char tokenizer took ~40 s at 60 KB).
+big="$(head -c 100000 /dev/zero | tr '\0' 'a')"
+for g in "$repo_root/.claude/hooks/guard-memory-search.sh" "$repo_root/.codex/hooks/guard-memory-search.sh"; do
+  for bigcmd in "cat $big" "grep -o x $big -n"; do
+    t0="$(perl -MTime::HiRes=time -e 'printf "%.3f", time' 2>/dev/null || date +%s)"
+    expect allow "$g" "100KB command [$(basename "$(dirname "$(dirname "$g")")")] ${bigcmd:0:8}…" \
+      "$(jq -nc --arg c "$bigcmd" '{tool_name:"Bash",tool_input:{command:$c}}')"
+    t1="$(perl -MTime::HiRes=time -e 'printf "%.3f", time' 2>/dev/null || date +%s)"
+    checks=$((checks + 1))
+    if awk -v a="$t0" -v b="$t1" 'BEGIN { exit !(b - a < 2) }'; then
+      printf '  ✓ 100KB command finished in under 2s (%s s)\n' "$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.2f", b - a }')"
+    else
+      printf '  ✗ 100KB command too slow: %s s\n' "$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.2f", b - a }')"
+      failures=$((failures + 1))
+    fi
+  done
+done
 
 echo
 echo "== search guard: sanctioned + unrelated shell must pass =="
@@ -732,7 +1019,44 @@ sl_case allow "python3 $sl/outside/tool.py msg x <<'EOF'${sl_body}" "MEMORY_GUAR
 sl_case deny  "python3 $sl/outside/tool-link.py msg x <<'EOF'${sl_body}" "MEMORY_GUARD_STDIN_SCRIPTS=$sl/outside/tool-link.py"
 # Shape B needs no path.
 sl_case allow "git commit -F - <<'EOF'${sl_body}"
+# The .claude data reader relaxes the text of an echo / printf / message
+# segment only when it writes a plain data file. Merge of upstream (22 Dec 2026): that
+# file check now resolves symlinks and refuses hard links, the same as shape C above.
+# .claude only: the .codex copy has no data reader.
+sl_echo() {
+  local want="$1" target="$2" payload
+  payload="$(jq -nc --arg c "echo \"note: ls memory/entries\" > $target" --arg d "$sl/repo" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}')"
+  expect "$want" "$sl/repo/.claude/hooks/guard-memory-search.sh" "data-reader[.claude]: echo \"note: ls memory/entries\" > $(printf '%s' "$target" | sed "s|$sl|\$FX|g")" "$payload"
+}
+sl_echo allow single.md
+sl_echo allow docs/real.md
+sl_echo allow inlink.md
+sl_echo allow not-yet.md
+sl_echo allow "$sl/tmpd/real.md"
+sl_echo allow "$sl/tmpd/in-tmp.md"
+sl_echo deny  linked.md
+sl_echo deny  outdir/new.md
+sl_echo deny  dangling.md
+sl_echo deny  danglingdir/x.md
+sl_echo deny  tohidden.md
+sl_echo deny  tostore.md
+sl_echo deny  hardlinked.md
+sl_echo deny  to-hardlinked.md
+sl_echo deny  "$sl/tmpd/hardlinked-tmp.md"
+sl_echo deny  "$sl/tmpd/out-of-tmp.md"
 rm -rf "$sl"
+# The data reader keeps a plain quoted -m / --body value as data, but never a
+# `"$(cat <<'EOF' ... )"` value (upstream 1a4f576: that form is never stripped).
+mr_case() {
+  expect "$1" "$repo_root/.claude/hooks/guard-memory-search.sh" "data-reader[.claude]: $(printf '%s' "$2" | tr '\n' '~')" \
+    "$(jq -nc --arg c "$2" --arg d "$repo_root" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}')"
+}
+mr_case allow "git commit -m \"note: ls memory/entries\""
+mr_case allow "git add src/x.ts && git commit -m 'note: cat memory/x.md'"
+mr_case allow "gh pr create --title x --body 'note: ls memory/entries'"
+mr_case deny  "git commit -m \"\$(cat <<'EOF'${nl}note: ls memory/entries${nl}EOF${nl})\""
+mr_case deny  "git add x && git commit -F - <<'EOF'${nl}note: ls memory/entries${nl}EOF"
+mr_case deny  "git commit -m \"\$(cat memory/x.md)\""
 # A absolute outside the list stays denied, even under /tmp.
 both_search_bash_case_at deny "python3 /tmp/x.py <<'X'${nl}${sysos}${nl}X" "$repo_root" ""
 both_search_bash_case_at deny "python3 /tmp/x.py <<'X'${nl}${sysos}${nl}X" "$elsewhere" "MEMORY_GUARD_STDIN_SCRIPTS=${board}"
@@ -842,6 +1166,19 @@ nojq_case deny "$search_guard" "no-jq: grep -rli 'jane doe' ." \
   '{"tool_name":"Bash","tool_input":{"command":"grep -rli \"jane doe\" ."}}'
 nojq_case deny "$search_guard" "no-jq: cat memory/entries/x.md" \
   '{"tool_name":"Bash","tool_input":{"command":"cat memory/entries/x.md"}}'
+# the no-jq field reader decodes JSON escapes (\n \t \" \\): a command after a newline is a command
+nojq_case deny "$search_guard" "no-jq: ag after a newline" \
+  '{"tool_name":"Bash","tool_input":{"command":"echo x\nag jane"}}'
+for nojq_guard in "$write_guard" "$repo_root/.codex/hooks/guard-memory-write.sh"; do
+  nojq_case deny "$nojq_guard" "no-jq write: rm after a newline" \
+    '{"tool_name":"Bash","tool_input":{"command":"echo hi\nrm memory/entries/a.md"}}'
+  nojq_case deny "$nojq_guard" "no-jq write: escaped quotes, then a write" \
+    '{"tool_name":"Bash","tool_input":{"command":"echo \"a\"; echo x > memory/entries/a.md"}}'
+  nojq_case deny "$nojq_guard" "no-jq write: tab before rm" \
+    '{"tool_name":"Bash","tool_input":{"command":"echo hi;\trm memory/entries/a.md"}}'
+  nojq_case allow "$nojq_guard" "no-jq write: recall with 2>/dev/null and a grep pattern" \
+    '{"tool_name":"Bash","tool_input":{"command":"npx tsx src/cli.ts recall \"q\" 2>/dev/null | grep -E \"^- |memory/entries\" | head"}}'
+done
 nojq_case deny "$search_guard" "no-jq: Grep unscoped" \
   '{"tool_name":"Grep","tool_input":{"pattern":"jane","path":""}}'
 nojq_case allow "$search_guard" "no-jq: cli.ts recall" \
