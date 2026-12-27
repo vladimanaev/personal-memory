@@ -146,7 +146,7 @@ mgs_resolve() {
 }
 
 strip_heredoc_bodies() {
-  local root cwdc rel=0 text first t1 t2 t3 ra="" rc="" alink=0 e
+  local root cwdc rel=0 text t1 t2 t3 ra="" rc="" alink=0 e
   root="${hd_root:-}"
   [ -n "$root" ] || root="$(dirname "${BASH_SOURCE[0]}")/../.."
   root="$(cd -P -- "$root" 2>/dev/null && pwd -P)"
@@ -157,8 +157,9 @@ strip_heredoc_bodies() {
   # BEFORE awk judges them. Plain path characters only: anything else is left to
   # awk, which rejects it without looking at the resolved value.
   text="$(cat)"
-  first="${text%%$'\n'*}"
-  read -r t1 t2 t3 _ <<<"$first"
+  # read -r stops at the first newline. Trimming the suffix with %% first
+  # makes Bash try the pattern at every position on long single lines.
+  read -r t1 t2 t3 _ <<<"$text"
   case "$t1" in
     python|python3) e="$t2" ;;
     cat) e="$t3" ;;
@@ -1318,19 +1319,21 @@ mgs_verdict() {
   # drop the path arguments and misread a scoped search as an unscoped sweep.
   walk="$(printf '%s' "$cmd" | awk '
     BEGIN { RS = "\001" }
-    { s = $0; out = ""; q = ""; n = length(s)
+    !index($0, "|") { printf "%s", $0; next }
+    # Locate the cut, then print the prefix once. Appending each character
+    # would copy the growing string on every iteration in macOS awk.
+    { s = $0; q = ""; n = length(s)
       for (i = 1; i <= n; i++) {
         c = substr(s, i, 1)
         if (q == "") {
           if (c == "|") break
-          if (c == "\\") { out = out c; i++; c = substr(s, i, 1) }   # outside quotes a backslash escapes the next character
+          if (c == "\\") i++
           else if (c == "\047" || c == "\"") q = c
         }
         else if (c == q) q = ""
-        else if (q == "\"" && c == "\\") { out = out c; i++; c = substr(s, i, 1) }
-        out = out c
+        else if (q == "\"" && c == "\\") i++
       }
-      printf "%s", out }')"
+      printf "%s", substr(s, 1, i - 1) }')"
 
   # Is it recursive? rg/ag/ack/fd/find always are. grep (any *grep* verb: ggrep,
   # ugrep, `git grep`…) only with a WHOLE option token — a short cluster that
