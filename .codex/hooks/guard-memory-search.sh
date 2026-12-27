@@ -52,15 +52,20 @@ raw_field() {
 field() {
   local out p
   if command -v node >/dev/null 2>&1; then
-    out="$(node -e '
-const data = JSON.parse(process.argv[1] || "{}");
-const paths = process.argv.slice(2);
+    # Use stdin for payloads larger than the argument limit. Let Node drain
+    # stdout on normal exit so the guard sees the entire selected field.
+    out="$(printf '%s' "$input" | node -e '
+const data = JSON.parse(require("fs").readFileSync(0, "utf8") || "{}");
+const paths = process.argv.slice(1);
 for (const path of paths) {
   let cur = data;
   for (const key of path.split(".")) cur = cur == null ? undefined : cur[key];
-  if (typeof cur === "string") { process.stdout.write(cur); process.exit(0); }
+  if (typeof cur === "string") {
+    process.stdout.write(cur);
+    break;
+  }
 }
-' "$input" "$@" 2>/dev/null)"
+' "$@" 2>/dev/null)"
     [ -n "$out" ] && { printf '%s' "$out"; return; }
   fi
   for p in "$@"; do

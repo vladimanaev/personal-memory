@@ -452,6 +452,15 @@ for g in "$repo_root/.claude/hooks/guard-memory-search.sh" "$repo_root/.codex/ho
   done
 done
 
+# A successful allow on a large payload cannot prove the guard saw its end.
+# Put the part that determines the verdict beyond the stdout pipe buffer.
+for side in .claude .codex; do
+  expect deny "$repo_root/$side/hooks/guard-memory-search.sh" "100KB search tail [$side]" \
+    "$(jq -nc --arg c "echo '$big'; cat memory/entries/x.md" '{tool_name:"Bash",tool_input:{command:$c}}')"
+  expect deny "$repo_root/$side/hooks/guard-memory-write.sh" "100KB write tail [$side]" \
+    "$(jq -nc --arg c "echo '$big'; touch memory/entries/x.md" '{tool_name:"Bash",tool_input:{command:$c}}')"
+done
+
 echo
 echo "== search guard: sanctioned + unrelated shell must pass =="
 bash_case allow 'npx tsx src/cli.ts recall "jane doe" --person jane-doe'
