@@ -38,8 +38,8 @@ raw_field() {
       out = ""; esc = 0
       for (j = 1; j <= length(s); j++) {
         c = substr(s, j, 1)
-        if (esc) { out = out c; esc = 0; continue }
-        if (c == "\\") { out = out c; esc = 1; continue }
+        if (esc) { out = out (c == "n" ? "\n" : (c == "t" ? "\t" : c)); esc = 0; continue }   # JSON escapes: \n \t \" \\ \/
+        if (c == "\\") { esc = 1; continue }
         if (c == "\"") break
         out = out c
       }
@@ -338,15 +338,159 @@ JSON
 
 deny_sweep() {
   cat <<'JSON'
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"That's an unscoped recursive search of the current tree — it walks straight into the memory store even though it never names it, which is exactly how hand-search happens in practice. It misses semantic matches, returns no ranking, and hides superseded/resolved chain status.\nLooking for MEMORIES? Use the CLI:\n  npx tsx src/cli.ts recall \"<question form>\" \"<keyword form>\" \"<entity form>\" [--person X] [--type Y] [--since DATE]\n  npx tsx src/cli.ts person <slug>   |   npx tsx src/cli.ts list [filters]\nLooking for CODE? Scope the command to a non-store path (src/, skills/, scripts/) instead of \".\"."}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"That's an unscoped recursive search of the current tree — it walks straight into the memory store even though it never names it, which is exactly how hand-search happens in practice. It misses semantic matches, returns no ranking, and hides superseded/resolved chain status.\nLooking for MEMORIES? Use the CLI:\n  npx tsx src/cli.ts recall \"<question form>\" \"<keyword form>\" \"<entity form>\" [--person X] [--type Y] [--since DATE]\n  npx tsx src/cli.ts person <slug>   |   npx tsx src/cli.ts list [filters]\nLooking for CODE? This rule matched a recursive grep/rg/find whose path is \".\" or has no \"/\". Give an explicit path with a \"/\" (src/, skills/, scripts/, ~/.claude/workflows) and the same command passes; do not retry it unchanged."}}
 JSON
   exit 0
+}
+
+# The memory CLI passes untouched, but only when the WHOLE command is the CLI:
+# `[cd PATH && ] [VAR=x] [npx] tsx src/cli.ts ARGS`, harmless redirects (2>/dev/null,
+# 2>&1 ...), and pipes into read-only filters (grep/head/tail/sed -n/cat/wc/sort/uniq,
+# none with a file argument). No ; || & newline # < > ( ) { } backtick or $( outside
+# single quotes. Anything else (`cat memory/entries/a.md # cli.ts`, a recall chained
+# with a sweep) is checked like any other command.
+IFS= read -r -d '' MGS_CLI_AWK <<'MGS_CLI_EOF'
+BEGIN { RS = "\001"; nt = 0; bad = 0 }
+function no() { print "NO"; exit }
+function addtok(t, isop) { nt++; tok[nt] = t; op[nt] = isop; gl[nt] = wglob; wglob = 0 }
+{
+  s = $0; n = length(s); i = 1; w = ""; inw = 0; wglob = 0
+  while (i <= n) {
+    c = substr(s, i, 1)
+    if (c == " " || c == "\t") { if (inw) { addtok(w, 0); w = ""; inw = 0 } i++; continue }
+    if (!inw) {
+      rest = ""
+      if (c == ">" || c == "&" || c ~ /[0-9]/) {
+        rest = substr(s, i, 40)
+        if (match(rest, /^(&>|[0-9]?>>?)[ \t]*\/dev\/null([ \t|]|$)/)) {
+          l = RLENGTH; if (substr(rest, l, 1) == " " || substr(rest, l, 1) == "\t" || substr(rest, l, 1) == "|") l--
+          i += l; continue
+        }
+        if (match(rest, /^[0-9]?>&[0-9]([ \t|]|$)/)) {
+          l = RLENGTH; if (substr(rest, l, 1) == " " || substr(rest, l, 1) == "\t" || substr(rest, l, 1) == "|") l--
+          i += l; continue
+        }
+      }
+    }
+    if (c == "'") {
+      e = index(substr(s, i + 1), "'"); if (e == 0) no()
+      w = w substr(s, i, e + 1); inw = 1; i += e + 1; continue
+    }
+    if (c == "\"") {
+      j = i + 1
+      while (j <= n) {
+        d = substr(s, j, 1)
+        if (d == "\\") { if (substr(s, j + 1, 1) == "$") no(); j += 2; continue }
+        if (d == "\"") break
+        if (d == "`" || (d == "$" && (substr(s, j + 1, 1) == "(" || substr(s, j + 1, 1) == "["))) no()
+        j++
+      }
+      if (j > n) no()
+      w = w substr(s, i, j - i + 1); inw = 1; i = j + 1; continue
+    }
+    if (c == "\\") { w = w substr(s, i, 2); inw = 1; i += 2; continue }
+    if (c == "`" || c == "\n" || c == ";" || c == "#" || c == "(" || c == ")" || c == "{" || c == "}" || c == "<" || c == ">") no()
+    if (c == "$" && (substr(s, i + 1, 1) == "(" || substr(s, i + 1, 1) == "'" || substr(s, i + 1, 1) == "[")) no()
+    if (c == "*" || c == "?" || c == "[") wglob = 1
+    if (c == "&") {
+      if (substr(s, i + 1, 1) == "&" && !inw) { addtok("&&", 1); i += 2; continue }
+      if (substr(s, i + 1, 1) == "&" && inw) { addtok(w, 0); w = ""; inw = 0; addtok("&&", 1); i += 2; continue }
+      no()
+    }
+    if (c == "|") {
+      if (substr(s, i + 1, 1) == "|" || substr(s, i + 1, 1) == "&") no()
+      if (inw) { addtok(w, 0); w = ""; inw = 0 }
+      addtok("|", 1); i++; continue
+    }
+    w = w c; inw = 1; i++
+  }
+  if (inw) addtok(w, 0)
+  # first stage: [cd PATH &&] [VAR=val ...] (npx tsx | tsx) [./]src/cli.ts ARGS
+  k = 1; cdp = ""
+  if (nt >= 3 && tok[1] == "cd" && !op[2] && op[3] && tok[3] == "&&") { cdp = tok[2]; k = 4 }
+  if (cdp != "") {
+    if (cdp ~ /[$\\`*?\[]/) no()
+    if (cdp ~ /^'.*'$/ || cdp ~ /^".*"$/) cdp = substr(cdp, 2, length(cdp) - 2)
+    if (cdp ~ /['"]/) no()
+  }
+  while (k <= nt && !op[k] && tok[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
+    if (tok[k] !~ /^(MEMORY_[A-Z0-9_]*|NO_COLOR|TZ|LANG|LC_[A-Z_]+)=/) no()
+    if (tok[k] ~ /\$/) no()
+    k++
+  }
+  if (k <= nt && tok[k] == "npx") k++
+  if (k > nt || tok[k] != "tsx") no()
+  k++
+  if (k > nt || (tok[k] != "src/cli.ts" && tok[k] != "./src/cli.ts")) no()
+  k++
+  while (k <= nt && tok[k] != "|") { if (op[k]) no(); k++ }
+  # filter stages
+  while (k <= nt) {
+    k++                                     # past the pipe
+    if (k > nt || op[k]) no()
+    v = tok[k]; k++
+    npos = 0; havepat = 0; hasn = 0; script = ""
+    while (k <= nt && tok[k] != "|") {
+      if (op[k]) no()
+      if (gl[k]) no()
+      a = tok[k]
+      if (v == "grep") {
+        if (a ~ /^--(color(=[a-z]+)?|line-buffered|no-messages)$/) { k++; continue }
+        if (a ~ /^--/) no()
+        if (a == "-e" || a == "-A" || a == "-B" || a == "-C" || a == "-m") { if (a == "-e") havepat = 1; k += 2; if (k - 1 > nt) no(); if (gl[k - 1]) no(); continue }
+        if (a ~ /^-[0-9]+$/) { k++; continue }
+        if (a ~ /^-[A-Za-z]+$/) { if (a ~ /[eABCmfrRdD]/) no(); k++; continue }
+        npos++; k++; continue
+      } else if (v == "head" || v == "tail") {
+        if (a == "-n" || a == "-c") { k += 2; if (k - 1 > nt) no(); continue }
+        if (a ~ /^-[0-9]+$/ || a ~ /^-[nc][0-9]+$/) { k++; continue }
+        no()
+      } else if (v == "cat" || v == "wc") {
+        if (a ~ /^-[A-Za-z]+$/) { k++; continue }
+        no()
+      } else if (v == "sort") {
+        if (a ~ /^-[rnufbdhV]+$/) { k++; continue }
+        no()
+      } else if (v == "uniq") {
+        if (a ~ /^-[cduiz]+$/) { k++; continue }
+        no()
+      } else if (v == "sed") {
+        if (a == "-n") { hasn = 1; k++; continue }
+        npos++; script = a; k++; continue
+      } else no()
+    }
+    if (v == "grep") { if (havepat ? npos != 0 : npos != 1) no() }
+    else if (v == "sed") { if (!hasn || npos != 1 || script !~ /^'?[0-9$]+(,[0-9$]+)?p'?$/) no() }
+  }
+  if (cdp != "") print "OKCD " cdp
+  else print "OK"
+}
+MGS_CLI_EOF
+
+mgs_cli_only() {
+  local out root cdp
+  out="$(printf '%s' "$1" | awk "$MGS_CLI_AWK" 2>/dev/null)"
+  case "$out" in
+    OK) return 0 ;;
+    "OKCD "*)
+      # `cd PATH &&` counts only when PATH is this repo's root
+      cdp="${out#OKCD }"
+      case "$cdp" in
+        "~"|"~/"*) cdp="${HOME:-}${cdp#"~"}" ;;
+      esac
+      root="${CLAUDE_PROJECT_DIR:-}"
+      [ -n "$root" ] || root="$(dirname "${BASH_SOURCE[0]}")/../.."
+      root="$(cd -P -- "$root" 2>/dev/null && pwd -P)"
+      [ -n "$root" ] && [ "$(cd -P -- "$cdp" 2>/dev/null && pwd -P)" = "$root" ] && return 0
+      ;;
+  esac
+  return 1
 }
 
 # Sanctioned retrieval: any memory-CLI invocation passes untouched. (Previously
 # this listed query/person/list and omitted `recall`, the documented primary.)
 case "$cmd" in
-  *cli.ts*) exit 0 ;;
+  *cli.ts*) if mgs_cli_only "$cmd"; then exit 0; fi ;;
 esac
 
 # Stage 1 — is there a filesystem search / bulk-read verb at all? Plain git
@@ -365,13 +509,59 @@ esac
 # Only the segment BEFORE the first pipe reads the filesystem; anything after one
 # filters stdin (`git log | grep foo`). This must not be a blunt "contains a pipe
 # → allow": `grep -rli jane . | head` walks the tree and pipes the result onward.
-walk="${cmd%%|*}"
+# The cut is at the first UNQUOTED pipe: a pipe inside a quoted pattern
+# (`grep -rE 'a|b' ~/code/x`) is regex alternation, and cutting there would
+# drop the path arguments and misread a scoped search as an unscoped sweep.
+walk="$(printf '%s' "$cmd" | awk '
+  BEGIN { RS = "\001" }
+  { s = $0; out = ""; q = ""; n = length(s)
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (q == "") {
+        if (c == "|") break
+        if (c == "\\") { out = out c; i++; c = substr(s, i, 1) }   # outside quotes a backslash escapes the next character
+        else if (c == "\047" || c == "\"") q = c
+      }
+      else if (c == q) q = ""
+      else if (q == "\"" && c == "\\") { out = out c; i++; c = substr(s, i, 1) }
+      out = out c
+    }
+    printf "%s", out }')"
 
 # Stage 2b — recursive sweep, or rg with the ignore rules disabled (which would
 # reach into the gitignored stores even from a scoped path).
+#
+# Is it recursive? rg/ag/ack/fd/find always are. grep (any *grep* verb: ggrep,
+# ugrep, `git grep`…) only with a WHOLE option token — a short cluster that holds
+# r/R, --rec… / --der… (abbreviations of --recursive / --dereference-recursive)
+# or `-d recurse` — never with an "r" that merely sits in a path or pattern
+# (`grep -o x ~/.cache/some-board/f.md`). ls only with a whole -…R… /
+# --recursive token. Plain [[ =~ ]] over the walk text: linear in its size. A
+# quoted pattern holding " -r " is a false deny, which fails closed.
 sweeper=0
+# Recursion flags are matched on the walk text with quotes and backslashes
+# removed: `grep -''r`, `-\r`, `-"r"` all reach the shell as `-r`. Removing
+# characters only adds denies (fail closed). `ag` counts only as a command word
+# (not the tail of `git tag `).
+wr="$(printf '%s' "$walk" | sed "s/[\"'\\\\]//g")"
+re_ag="(^|[[:space:];&(\`/])ag[[:space:]]"
 case "$walk" in
-  *grep*\ -*[rR]*|*rg\ *|*fd\ *|*ag\ *|*ack\ *|*find\ *|*ls\ -*R*) sweeper=1 ;;
+  *rg\ *|*fd\ *|*ack\ *|*find\ *) sweeper=1 ;;
+esac
+if [[ $wr =~ $re_ag ]]; then sweeper=1; fi
+ws='[[:space:]]'
+case "$walk" in
+  *grep*)
+    q="[\"']?"
+    re_short="(^|$ws)$q-[A-Za-z0-9]*[rR]"
+    re_long="(^|$ws)$q--(rec|der)[a-z-]*($ws|=|\"|'|\$)"
+    re_dir="(^|$ws)$q(-d$ws*|--d[a-z]*=|--d[a-z]*$ws+)${q}recurse($ws|\"|'|\$)"
+    if [[ $wr =~ $re_short ]] || [[ $wr =~ $re_long ]] || [[ $wr =~ $re_dir ]]; then sweeper=1; fi ;;
+esac
+case "$walk" in
+  *ls\ *)
+    re_ls="ls$ws+([^;&|]*$ws)?(-[A-Za-z]*R[A-Za-z]*|--recursive)($ws|\$)"
+    if [[ $wr =~ $re_ls ]]; then sweeper=1; fi ;;
 esac
 case "$walk" in
   *rg*--no-ignore*|*rg*\ -uuu*|*rg*\ -uu*|*rg*\ -u*) sweeper=1 ;;
@@ -393,9 +583,28 @@ case "$walk" in
 esac
 [ "$swept" = 1 ] || exit 0
 
-# …unless it names a known non-store directory.
+# …unless the target is a known non-store part of the repo: a TOKEN that is exactly such
+# a name, not an option, not a `!glob`, not the value of a glob/exclude/type flag
+# (`rg jane -g '!node_modules'` is still a sweep). An explicit `.` / `./` target is a
+# sweep whatever else is on the line (`grep -rn jane . --exclude-dir=src`).
 case "$walk" in
-  *src*|*skills*|*scripts*|*docs*|*connectors*|*.claude*|*.codex*|*.agents*|*.github*|*node_modules*|*package.json*|*tsconfig*|*README*) exit 0 ;;
+  *\ .|*\ .\ *|*\ ./|*\ ./\ *) ;;
+  *)
+    known=0; prev=""
+    IFS=$' \t\n' read -r -d '' -a toks <<<"$wr"
+    for tk in ${toks[@]+"${toks[@]}"}; do
+      tk="${tk#./}"
+      case "$tk" in
+        -*|\!*) ;;
+        src|skills|scripts|docs|connectors|.claude|.codex|.agents|.github|node_modules|package.json|tsconfig*|README*)
+          case "$prev" in
+            -g|-e|-t|-T|-f|-m|-A|-B|-C|-d|-j|--glob|--iglob|--exclude|--exclude-dir|--include|--include-dir|--type|--type-not|--max-depth|--maxdepth|--ignore-file|-name|-iname|-path|-regex) ;;
+            *) known=1 ;;
+          esac ;;
+      esac
+      prev="$tk"
+    done
+    if [ "$known" = 1 ]; then exit 0; fi ;;
 esac
 
 deny_sweep
