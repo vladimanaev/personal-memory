@@ -511,6 +511,9 @@ esac
 case " $cmd " in
   *memory/entries*|*memory/summaries*|*memory-graphs/*|*memory-public/*|*/memory/*|*\ memory/*|*\ memory\ *|*.index/*) deny ;;
 esac
+# A git grep pathspec can end directly at a shell operator.
+re_git_store="(^|[[:space:];&|(\`/])git[[:space:]]+grep[[:space:]].*[[:space:]]--[[:space:]]+memory[;)&|\`]"
+if [[ $cmd =~ $re_git_store ]]; then deny; fi
 
 # Only the segment BEFORE the first pipe reads the filesystem; anything after one
 # filters stdin (`git log | grep foo`). This must not be a blunt "contains a pipe
@@ -558,17 +561,18 @@ case "$walk" in
 esac
 if [[ $wr =~ $re_ag ]]; then sweeper=1; fi
 ws='[[:space:]]'
+flag_end='([[:space:];)&|`]|$)'
 case "$walk" in
   *grep*)
     q="[\"']?"
     re_short="(^|$ws)$q-[A-Za-z0-9]*[rR]"
-    re_long="(^|$ws)$q--(rec|der)[a-z-]*($ws|=|\"|'|\$)"
-    re_dir="(^|$ws)$q(-d$ws*|--d[a-z]*=|--d[a-z]*$ws+)${q}recurse($ws|\"|'|\$)"
+    re_long="(^|$ws)$q--(rec|der)[a-z-]*(=|$flag_end)"
+    re_dir="(^|$ws)$q(-d$ws*|--d[a-z]*=|--d[a-z]*$ws+)${q}recurse$flag_end"
     if [[ $wr =~ $re_short ]] || [[ $wr =~ $re_long ]] || [[ $wr =~ $re_dir ]]; then sweeper=1; fi ;;
 esac
 case "$walk" in
   *ls\ *)
-    re_ls="ls$ws+([^;&|]*$ws)?(-[A-Za-z]*R[A-Za-z]*|--recursive)($ws|\$)"
+    re_ls="ls$ws+([^;&|]*$ws)?(-[A-Za-z]*R[A-Za-z]*|--recursive)$flag_end"
     if [[ $wr =~ $re_ls ]]; then sweeper=1; fi ;;
 esac
 case "$walk" in

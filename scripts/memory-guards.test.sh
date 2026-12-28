@@ -143,6 +143,25 @@ both_write_bash_case allow 'npx tsx src/cli.ts add --title t --body "multi
 line > body, it'\''s about memory/entries
 and cp"'
 both_write_bash_case allow 'echo "see memory/entries/a.md" | head'
+# The search reader and both standalone write hooks must agree on runners.
+search_runners="$(sed -n 's/^RUNNERS = set("\(.*\)"\.split("|"))$/\1/p' "$search_guard")"
+for side in .claude .codex; do
+  write_runners="$(sed -n "s/^  local runners='\(.*\)'$/\1/p" "$repo_root/$side/hooks/guard-memory-write.sh")"
+  checks=$((checks + 1))
+  if [ -z "$search_runners" ] || [ "$search_runners" != "$write_runners" ]; then
+    printf '  ✗ %s write runners differ from search RUNNERS\n' "$side"
+    failures=$((failures + 1))
+  fi
+done
+for runner in dash ksh fish su; do
+  both_write_bash_case deny "$runner -c 'rm memory/entries/a.md'"
+done
+both_write_bash_case deny "ssh localhost 'rm memory/entries/a.md'"
+both_write_bash_case deny "watch -n1 'rm memory/entries/a.md'"
+both_write_bash_case deny "parallel 'rm {}' ::: memory/entries/a.md"
+both_write_bash_case deny "osascript -e 'do shell script \"rm memory/entries/a.md\"'"
+both_write_bash_case allow "echo 'dash -c rm memory/entries/a.md'"
+both_write_bash_case allow "watch -n1 'ls src/'"
 # a runner or interpreter at the END of a command or fed by < / | is a write when a store path is in the text
 both_write_bash_case deny "echo 'rm memory/entries/a.md' | sh"
 both_write_bash_case deny "echo 'rm memory/entries/a.md' | bash"
@@ -341,6 +360,23 @@ both_search_bash_case deny 'grep --directories=recurse jane'
 both_search_bash_case deny 'grep -e jane -r'
 both_search_bash_case deny 'grep -rn jane some-dir-that-is-not-a-file'
 both_search_bash_case deny 'ls -R'
+# Shell operators end a flag or path even without a separating space.
+for suffix in '; echo done' '&& echo done' '|head'; do
+  both_search_bash_case deny "ls -R$suffix"
+  both_search_bash_case deny "grep jane . --recursive$suffix"
+done
+both_search_bash_case deny '(ls -R)'
+both_search_bash_case deny 'echo "$(ls -R)"'
+both_search_bash_case deny 'echo `ls -R`'
+both_search_bash_case deny '(grep jane . --dereference-recursive)'
+both_search_bash_case deny 'echo `grep jane . --recursive`'
+both_search_bash_case deny 'grep jane . -d recurse; echo done'
+both_search_bash_case deny 'git grep jane -- memory; echo done'
+both_search_bash_case deny '(git grep jane -- memory)'
+both_search_bash_case deny 'git grep -E "a|b" -- memory; echo done'
+both_search_bash_case allow 'git grep jane -- memory.ts; echo done'
+both_search_bash_case allow 'grep jane src/ --recursive; echo done'
+both_search_bash_case allow 'ls src/ -R; echo done'
 # a quoted or escaped recursion flag reaches the shell as -r / -R / --recursive: still a sweep
 both_search_bash_case deny "grep -''r jane ."
 both_search_bash_case deny 'grep -\r jane .'

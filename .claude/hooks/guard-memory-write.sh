@@ -124,7 +124,9 @@ write_shape() {
     *'find '*'-delete'*) return 0 ;;
   esac
   # a verb as a command word (not the tail of another word: "add " is not "dd ", "push " is not "sh ")
-  local re_verb='(^|[[:space:];&|(`/\\])(tee|cp|mv|rm|unlink|shred|touch|truncate|dd|install|python[0-9.]*|node|bash|sh|zsh|eval|xargs|perl|ruby|awk|ln|rsync|patch)([[:space:]<>;|&)]|$)'
+  # Keep in sync with RUNNERS in the search reader. Hooks also run standalone.
+  local runners='sh|bash|zsh|dash|ksh|fish|csh|tcsh|eval|source|xargs|parallel|ssh|watch|su|docker|podman|kubectl|tmux|screen|script|at|batch|osascript|sandbox-exec|launchctl'
+  local re_verb='(^|[[:space:];&|(`/\\])(tee|cp|mv|rm|unlink|shred|touch|truncate|dd|install|python[0-9.]*|node|'"$runners"'|perl|ruby|awk|ln|rsync|patch)([[:space:]<>;|&)]|$)'
   [[ $1 =~ $re_verb ]] && return 0
   [[ $1 =~ git[[:space:]]+(checkout|restore)[[:space:]] ]] && return 0
   # sed with an in-place flag anywhere among its options (-i, -ni, -E -i, --in-place)

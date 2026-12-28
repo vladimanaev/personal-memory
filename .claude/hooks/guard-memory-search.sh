@@ -359,8 +359,9 @@ REPO_TOP = False         # the command runs from the repo top level (set from MG
 REPO_ROOT = ""           # the physical repo top level (realpath of MGS_ROOT), set in main
 CWD = ""                 # the physical cwd of the command (realpath of MGS_CWD), set in main
 TMP_DIRS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
-SINK = {"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "eval", "source", ".", "xargs", "parallel", "ssh", "watch",
-        "su", "docker", "podman", "kubectl", "tmux", "screen", "script", "at", "batch", "osascript", "sandbox-exec", "launchctl",
+# Named runners are also write verbs. Keep shell syntax and prefixes separate.
+RUNNERS = set("sh|bash|zsh|dash|ksh|fish|csh|tcsh|eval|source|xargs|parallel|ssh|watch|su|docker|podman|kubectl|tmux|screen|script|at|batch|osascript|sandbox-exec|launchctl".split("|"))
+SINK = RUNNERS | {".",
         "trap", "alias", "coproc", "for", "while", "until", "case", "select", "function", "in", "let", "declare", "typeset",
         "if", "then", "else", "elif", "fi", "do", "done", "esac", "{", "}", "!", "[[", "time", "builtin", "command", "exec", "env", "sudo"}
 GIT_SUBS = {"commit", "tag", "notes", "merge", "revert", "stash", "cherry-pick"}
@@ -1282,7 +1283,7 @@ mgs_cli_only() {
 # sweep rules look at RESIDUAL (FULL with the data taken out). Both the same: the
 # whole-text verdict this hook always gave.
 mgs_verdict() {
-  local full="$1" cmd="$2" walk rec ws q re_short re_long re_dir re_ls swept
+  local full="$1" cmd="$2" walk rec ws q re_git_store flag_end re_short re_long re_dir re_ls swept
 
   # Sanctioned retrieval: any memory-CLI invocation passes untouched. This also
   # keeps the repo's own path (…/personal-memory/src/cli.ts) from tripping the
@@ -1304,6 +1305,9 @@ mgs_verdict() {
   case " $cmd " in
     *memory/entries*|*memory/summaries*|*memory-graphs/*|*memory-public/*|*/memory/*|*\ memory/*|*\ memory\ *|*.index/*) echo bash; return ;;
   esac
+  # A git grep pathspec can end directly at a shell operator.
+  re_git_store="(^|[[:space:];&|(\`/])git[[:space:]]+grep[[:space:]].*[[:space:]]--[[:space:]]+memory[;)&|\`]"
+  if [[ $cmd =~ $re_git_store ]]; then echo bash; return; fi
 
   # Stage 2b — an UNSCOPED whole-tree sweep never names the store but walks
   # into it anyway (`grep -rli "jane doe" .`, `rg jane`, `find . -name …`).
@@ -1354,17 +1358,18 @@ mgs_verdict() {
   esac
   if [[ $wr =~ $re_ag ]]; then rec=1; fi
   ws='[[:space:]]'
+  flag_end='([[:space:];)&|`]|$)'
   case "$walk" in
     *grep*)
       q="[\"']?"
       re_short="(^|$ws)$q-[A-Za-z0-9]*[rR]"
-      re_long="(^|$ws)$q--(rec|der)[a-z-]*($ws|=|\"|'|\$)"
-      re_dir="(^|$ws)$q(-d$ws*|--d[a-z]*=|--d[a-z]*$ws+)${q}recurse($ws|\"|'|\$)"
+      re_long="(^|$ws)$q--(rec|der)[a-z-]*(=|$flag_end)"
+      re_dir="(^|$ws)$q(-d$ws*|--d[a-z]*=|--d[a-z]*$ws+)${q}recurse$flag_end"
       if [[ $wr =~ $re_short ]] || [[ $wr =~ $re_long ]] || [[ $wr =~ $re_dir ]]; then rec=1; fi ;;
   esac
   case "$walk" in
     *ls\ *)
-      re_ls="ls$ws+([^;&|]*$ws)?(-[A-Za-z]*R[A-Za-z]*|--recursive)($ws|\$)"
+      re_ls="ls$ws+([^;&|]*$ws)?(-[A-Za-z]*R[A-Za-z]*|--recursive)$flag_end"
       if [[ $wr =~ $re_ls ]]; then rec=1; fi ;;
   esac
   [ "$rec" = 1 ] || { echo allow; return; }
