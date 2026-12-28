@@ -1321,23 +1321,35 @@ mgs_verdict() {
   # The cut is at the first UNQUOTED pipe: a pipe inside a quoted pattern
   # (`grep -rE 'a|b' ~/code/x`) is regex alternation, and cutting there would
   # drop the path arguments and misread a scoped search as an unscoped sweep.
+  # Cut at the first unquoted pipe and omit output redirects. A redirect
+  # destination is not a search target, even if it contains "/" or names src.
+  # Print intact spans so macOS awk never copies a growing prefix in a loop.
   walk="$(printf '%s' "$cmd" | awk '
     BEGIN { RS = "\001" }
-    !index($0, "|") { printf "%s", $0; next }
-    # Locate the cut, then print the prefix once. Appending each character
-    # would copy the growing string on every iteration in macOS awk.
-    { s = $0; q = ""; n = length(s)
+    !index($0, "|") && !index($0, ">") { printf "%s", $0; next }
+    { s = $0; q = ""; n = length(s); start = 1; redirect = 0
       for (i = 1; i <= n; i++) {
         c = substr(s, i, 1)
         if (q == "") {
+          if (redirect && c ~ /[ \t\n;&|()<>]/) {
+            start = i; redirect = 0
+          }
           if (c == "|") break
+          if (c == ">" || (c == "&" && substr(s, i + 1, 1) == ">")) {
+            printf "%s ", substr(s, start, i - start)
+            if (c == "&") i++
+            if (substr(s, i + 1, 1) ~ /[>&|]/) i++
+            while (substr(s, i + 1, 1) ~ /[ \t]/) i++
+            redirect = 1
+            continue
+          }
           if (c == "\\") i++
           else if (c == "\047" || c == "\"") q = c
         }
         else if (c == q) q = ""
         else if (q == "\"" && c == "\\") i++
       }
-      printf "%s", substr(s, 1, i - 1) }')"
+      if (!redirect) printf "%s", substr(s, start, i - start) }')"
 
   # Is it recursive? rg/ag/ack/fd/find always are. grep (any *grep* verb: ggrep,
   # ugrep, `git grep`…) only with a WHOLE option token — a short cluster that

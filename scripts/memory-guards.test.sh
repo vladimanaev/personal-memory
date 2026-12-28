@@ -465,6 +465,23 @@ both_search_bash_case deny 'find . -name x'
 both_search_bash_case deny 'find -name x'
 both_search_bash_case deny 'bash -c "grep -rn jane ."'
 both_search_bash_case deny 'cd x && grep -rn jane'
+# Output redirects do not supply search paths, even with quotes or no spaces.
+both_search_bash_case deny 'rg jane 2>/dev/null'
+both_search_bash_case deny 'grep -rn jane 2>/dev/null'
+both_search_bash_case deny 'fd jane 2>/dev/null'
+both_search_bash_case deny 'rg -l jane > /tmp/out.txt'
+both_search_bash_case deny 'rg jane>"/tmp/a b" 2>&1 | head'
+both_search_bash_case deny "grep jane --recursive>> '/tmp/out file'"
+both_search_bash_case deny 'rg jane &>/tmp/out'
+both_search_bash_case deny 'rg jane > src'
+both_search_bash_case deny 'rg jane 2> /tmp/err > /tmp/out'
+both_search_bash_case deny 'rg jane 2>/dev/null | sed s/a/b/'
+both_search_bash_case allow 'rg jane src/ 2>/dev/null'
+both_search_bash_case allow 'grep -rn jane 2>/dev/null docs'
+both_search_bash_case allow 'rg jane src>/tmp/out'
+both_search_bash_case allow 'rg "x>y|z" src/ > /tmp/out'
+both_search_bash_case allow 'grep -rn x\>y docs/ 2>&1'
+both_search_bash_case allow 'grep -o jane notes.txt 2>/dev/null'
 # Naming the store is still Stage 2a, recursive or not.
 both_search_bash_case deny 'grep x memory/entries/a.md'
 both_search_bash_case deny 'grep -o x memory/entries/a.md'
@@ -473,7 +490,7 @@ both_search_bash_case deny 'grep -o x memory/entries/a.md'
 # inside the hook timeout (the old char-by-char tokenizer took ~40 s at 60 KB).
 big="$(head -c 100000 /dev/zero | tr '\0' 'a')"
 for g in "$repo_root/.claude/hooks/guard-memory-search.sh" "$repo_root/.codex/hooks/guard-memory-search.sh"; do
-  for bigcmd in "cat $big" "grep -o x $big -n"; do
+  for bigcmd in "cat $big" "grep -o x $big -n" "rg $big src/ 2>/dev/null"; do
     t0="$(perl -MTime::HiRes=time -e 'printf "%.3f", time' 2>/dev/null || date +%s)"
     expect allow "$g" "100KB command [$(basename "$(dirname "$(dirname "$g")")")] ${bigcmd:0:8}…" \
       "$(jq -nc --arg c "$bigcmd" '{tool_name:"Bash",tool_input:{command:$c}}')"
