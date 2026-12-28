@@ -123,11 +123,49 @@ write_shape() {
     *'>'*) return 0 ;;
     *'find '*'-delete'*) return 0 ;;
   esac
-  # a verb as a command word (not the tail of another word: "add " is not "dd ", "push " is not "sh ")
   # Keep in sync with RUNNERS in the search reader. Hooks also run standalone.
   local runners='sh|bash|zsh|dash|ksh|fish|csh|tcsh|eval|source|xargs|parallel|ssh|watch|su|docker|podman|kubectl|tmux|screen|script|at|batch|osascript|sandbox-exec|launchctl'
-  local re_verb='(^|[[:space:];&|(`/\\])(tee|cp|mv|rm|unlink|shred|touch|truncate|dd|install|python[0-9.]*|node|'"$runners"'|perl|ruby|awk|ln|rsync|patch)([[:space:]<>;|&)]|$)'
+  # Keep the original write verbs as whole-word matches anywhere in T.
+  local re_verb='(^|[[:space:];&|(`/\\])(tee|cp|mv|rm|unlink|shred|touch|truncate|dd|install|python[0-9.]*|node|bash|sh|zsh|eval|xargs|perl|ruby|awk|ln|rsync|patch)([[:space:]<>;|&)]|$)'
   [[ $1 =~ $re_verb ]] && return 0
+  # Common words such as "at" and "script" are also tags and prose. Check
+  # runner names only at a command boundary, skipping assignments and wrappers.
+  local re_runner='(^|[[:space:];&|(`/\\])('"$runners"')([[:space:]<>;|&)]|$)'
+  if [[ $1 =~ $re_runner ]]; then
+    command -v awk >/dev/null 2>&1 || return 0
+    if printf '%s\n' "$1" | awk -v runners="^($runners)$" '
+      function runs(segment,    n, words, i, w, wrapper) {
+        n = split(segment, words, " ")
+        for (i = 1; i <= n; i++) {
+          w = words[i]
+          if (w ~ /^[A-Za-z_][A-Za-z0-9_]*=/) continue
+          if (w ~ /^[0-9]*</) { if (w ~ /<$/) i++; continue }
+          if (wrapper && w ~ /^-/) {
+            # Only skip a second word for options that consume a value.
+            if ((wrapper == "sudo" && w ~ /^(-u|-g|-C|--user|--group)$/) ||
+                (wrapper == "env" && w ~ /^(-u|-C|--unset|--chdir)$/) ||
+                (wrapper == "nice" && w == "-n") ||
+                (wrapper ~ /^g?timeout$/ && w ~ /^(-k|-s|--kill-after|--signal)$/)) i++
+            continue
+          }
+          if (wrapper ~ /^g?timeout$/) { wrapper = ""; continue }
+          sub(/[<>].*/, "", w)
+          sub(/^.*\//, "", w)
+          sub(/^\\/, "", w)
+          if (w ~ runners) return 1
+          if (w ~ /^(if|then|elif|else|while|until|do|!|\{)$/) continue
+          if (w !~ /^(sudo|env|nohup|timeout|gtimeout|nice|time|command|exec|builtin|setsid|caffeinate)$/) break
+          wrapper = w
+        }
+        return 0
+      }
+      {
+        count = split($0, segments, /[;&|()`]/)
+        for (j = 1; j <= count; j++) if (runs(segments[j])) found = 1
+      }
+      END { exit !found }
+    '; then return 0; fi
+  fi
   [[ $1 =~ git[[:space:]]+(checkout|restore)[[:space:]] ]] && return 0
   # sed with an in-place flag anywhere among its options (-i, -ni, -E -i, --in-place)
   [[ $1 =~ sed[[:space:]]+([^[:space:];|&]+[[:space:]]+)*(-[A-Za-z]*i|--in-place) ]] && return 0

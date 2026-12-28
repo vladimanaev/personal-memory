@@ -1283,7 +1283,7 @@ mgs_cli_only() {
 # sweep rules look at RESIDUAL (FULL with the data taken out). Both the same: the
 # whole-text verdict this hook always gave.
 mgs_verdict() {
-  local full="$1" cmd="$2" walk rec ws q re_git_store flag_end re_short re_long re_dir re_ls swept
+  local full="$1" cmd="$2" walk rec ws q re_store flag_end re_short re_long re_dir re_ls swept
 
   # Sanctioned retrieval: any memory-CLI invocation passes untouched. This also
   # keeps the repo's own path (…/personal-memory/src/cli.ts) from tripping the
@@ -1303,11 +1303,11 @@ mgs_verdict() {
   # Stage 2a — does it name a store outright? "/memory/" (with slashes) rather
   # than a bare "memory/", so "personal-memory/src" does not match.
   case " $cmd " in
-    *memory/entries*|*memory/summaries*|*memory-graphs/*|*memory-public/*|*/memory/*|*\ memory/*|*\ memory\ *|*.index/*) echo bash; return ;;
+    *memory/entries*|*memory/summaries*|*memory-graphs/*|*memory-public/*|*/memory/*|*\ memory/*|*.index/*) echo bash; return ;;
   esac
-  # A git grep pathspec can end directly at a shell operator.
-  re_git_store="(^|[[:space:];&|(\`/])git[[:space:]]+grep[[:space:]].*[[:space:]]--[[:space:]]+memory[;)&|\`]"
-  if [[ $cmd =~ $re_git_store ]]; then echo bash; return; fi
+  # A bare store path can end at a shell operator or a line break.
+  re_store="(^|[[:space:];&|()<>\`])(\\./)?memory([[:space:];&|()<>\`]|$)"
+  if [[ $cmd =~ $re_store ]]; then echo bash; return; fi
 
   # Stage 2b — an UNSCOPED whole-tree sweep never names the store but walks
   # into it anyway (`grep -rli "jane doe" .`, `rg jane`, `find . -name …`).
@@ -1321,12 +1321,12 @@ mgs_verdict() {
   # The cut is at the first UNQUOTED pipe: a pipe inside a quoted pattern
   # (`grep -rE 'a|b' ~/code/x`) is regex alternation, and cutting there would
   # drop the path arguments and misread a scoped search as an unscoped sweep.
-  # Cut at the first unquoted pipe and omit output redirects. A redirect
+  # Omit input and output redirects from the scan. A redirect
   # destination is not a search target, even if it contains "/" or names src.
   # Print intact spans so macOS awk never copies a growing prefix in a loop.
   walk="$(printf '%s' "$cmd" | awk '
     BEGIN { RS = "\001" }
-    !index($0, "|") && !index($0, ">") { printf "%s", $0; next }
+    !index($0, "|") && !index($0, ">") && !index($0, "<") { printf "%s", $0; next }
     { s = $0; q = ""; n = length(s); start = 1; redirect = 0
       for (i = 1; i <= n; i++) {
         c = substr(s, i, 1)
@@ -1335,7 +1335,12 @@ mgs_verdict() {
             start = i; redirect = 0
           }
           if (c == "|") break
-          if (c == ">" || (c == "&" && substr(s, i + 1, 1) == ">")) {
+          # Keep << and <<< with their operands for the existing heredoc rules.
+          if (c == "<" && substr(s, i + 1, 1) == "<") {
+            while (substr(s, i + 1, 1) == "<") i++
+            continue
+          }
+          if (c == "<" || c == ">" || (c == "&" && substr(s, i + 1, 1) == ">")) {
             printf "%s ", substr(s, start, i - start)
             if (c == "&") i++
             if (substr(s, i + 1, 1) ~ /[>&|]/) i++

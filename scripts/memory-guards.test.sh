@@ -162,6 +162,22 @@ both_write_bash_case deny "parallel 'rm {}' ::: memory/entries/a.md"
 both_write_bash_case deny "osascript -e 'do shell script \"rm memory/entries/a.md\"'"
 both_write_bash_case allow "echo 'dash -c rm memory/entries/a.md'"
 both_write_bash_case allow "watch -n1 'ls src/'"
+# A runner used as a tag or a plain argument is data.
+for tag in ssh docker kubectl tmux source watch script; do
+  both_write_bash_case allow "npx tsx src/cli.ts add --title t --body 'see memory/entries/a.md' --tags $tag"
+  both_write_bash_case allow "memory add --title t --body 'see memory/entries/a.md' --tags $tag"
+done
+both_write_bash_case allow 'echo look at memory/entries/a.md'
+both_write_bash_case allow 'stat memory/entries/a.md && echo at'
+both_write_bash_case allow 'echo ssh /usr/bin/watch memory/entries/a.md'
+both_write_bash_case allow 'sudo echo at memory/entries/a.md'
+both_write_bash_case deny 'memory add --title t --body "see memory/entries/a.md" --tags node'
+for prefix in 'sudo -u user' 'sudo -n' 'env A=1' 'nohup' 'timeout 5' 'timeout -k 1 5' 'echo at &&' 'echo ok |' '< /dev/null'; do
+  both_write_bash_case deny "$prefix /usr/bin/ssh localhost 'rm memory/entries/a.md'"
+done
+both_write_bash_case deny "stat memory/entries/a.md; watch -n1 'rm memory/entries/a.md'"
+both_write_bash_case deny "if true; then ssh localhost 'rm memory/entries/a.md'; fi"
+both_write_bash_case deny "echo \"\$(dash -c 'rm memory/entries/a.md')\""
 # a runner or interpreter at the END of a command or fed by < / | is a write when a store path is in the text
 both_write_bash_case deny "echo 'rm memory/entries/a.md' | sh"
 both_write_bash_case deny "echo 'rm memory/entries/a.md' | bash"
@@ -374,6 +390,17 @@ both_search_bash_case deny 'grep jane . -d recurse; echo done'
 both_search_bash_case deny 'git grep jane -- memory; echo done'
 both_search_bash_case deny '(git grep jane -- memory)'
 both_search_bash_case deny 'git grep -E "a|b" -- memory; echo done'
+both_search_bash_case deny 'git grep jane -- memory
+echo done'
+both_search_bash_case deny 'git --no-pager grep jane -- memory; echo done'
+both_search_bash_case deny 'git -C . grep jane -- memory; echo done'
+both_search_bash_case deny 'git grep jane -- ./memory; echo done'
+both_search_bash_case deny 'ls memory; echo done'
+both_search_bash_case deny 'ls memory|head'
+both_search_bash_case deny 'ls ./memory&& echo done'
+both_search_bash_case allow 'grep "memory" src/file.ts'
+both_search_bash_case allow 'ls src/memory.ts; echo done'
+both_search_bash_case allow 'echo "memory; just text"'
 both_search_bash_case allow 'git grep jane -- memory.ts; echo done'
 both_search_bash_case allow 'grep jane src/ --recursive; echo done'
 both_search_bash_case allow 'ls src/ -R; echo done'
@@ -465,6 +492,25 @@ both_search_bash_case deny 'find . -name x'
 both_search_bash_case deny 'find -name x'
 both_search_bash_case deny 'bash -c "grep -rn jane ."'
 both_search_bash_case deny 'cd x && grep -rn jane'
+# Input redirects do not supply search paths. Keep here-strings and heredocs intact.
+for search in 'grep -rn jane' 'rg jane'; do
+  both_search_bash_case deny "$search </dev/null"
+  both_search_bash_case deny "$search < /dev/null"
+  both_search_bash_case deny "$search 2>/dev/null </dev/null"
+  both_search_bash_case deny "$search < '/tmp/input file' 2>/dev/null"
+  both_search_bash_case allow "$search src/ </dev/null"
+  both_search_bash_case allow "$search </dev/null docs"
+done
+both_search_bash_case deny 'rg jane < src'
+both_search_bash_case allow 'rg "a<b" docs/ 2>/dev/null'
+both_search_bash_case allow 'rg jane src/ <<< "a/b"'
+both_search_bash_case allow 'grep -rn jane docs <<EOF
+example
+EOF'
+both_search_bash_case deny 'rg jane <<< "sample"'
+both_search_bash_case deny 'grep -rn jane <<EOF
+example
+EOF'
 # Output redirects do not supply search paths, even with quotes or no spaces.
 both_search_bash_case deny 'rg jane 2>/dev/null'
 both_search_bash_case deny 'grep -rn jane 2>/dev/null'

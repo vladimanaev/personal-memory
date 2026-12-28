@@ -509,11 +509,11 @@ esac
 # Stage 2a — does it name a store outright? "/memory/" (with slashes) rather
 # than a bare "memory/", so "personal-memory/src" does not match.
 case " $cmd " in
-  *memory/entries*|*memory/summaries*|*memory-graphs/*|*memory-public/*|*/memory/*|*\ memory/*|*\ memory\ *|*.index/*) deny ;;
+  *memory/entries*|*memory/summaries*|*memory-graphs/*|*memory-public/*|*/memory/*|*\ memory/*|*.index/*) deny ;;
 esac
-# A git grep pathspec can end directly at a shell operator.
-re_git_store="(^|[[:space:];&|(\`/])git[[:space:]]+grep[[:space:]].*[[:space:]]--[[:space:]]+memory[;)&|\`]"
-if [[ $cmd =~ $re_git_store ]]; then deny; fi
+# A bare store path can end at a shell operator or a line break.
+re_store="(^|[[:space:];&|()<>\`])(\\./)?memory([[:space:];&|()<>\`]|$)"
+if [[ $cmd =~ $re_store ]]; then deny; fi
 
 # Only the segment BEFORE the first pipe reads the filesystem; anything after one
 # filters stdin (`git log | grep foo`). This must not be a blunt "contains a pipe
@@ -521,12 +521,12 @@ if [[ $cmd =~ $re_git_store ]]; then deny; fi
 # The cut is at the first UNQUOTED pipe: a pipe inside a quoted pattern
 # (`grep -rE 'a|b' ~/code/x`) is regex alternation, and cutting there would
 # drop the path arguments and misread a scoped search as an unscoped sweep.
-# Cut at the first unquoted pipe and omit output redirects. A redirect
+# Omit input and output redirects from the scan. A redirect
 # destination is not a search target, even if it contains "/" or names src.
 # Print intact spans so macOS awk never copies a growing prefix in a loop.
 walk="$(printf '%s' "$cmd" | awk '
   BEGIN { RS = "\001" }
-  !index($0, "|") && !index($0, ">") { printf "%s", $0; next }
+  !index($0, "|") && !index($0, ">") && !index($0, "<") { printf "%s", $0; next }
   { s = $0; q = ""; n = length(s); start = 1; redirect = 0
     for (i = 1; i <= n; i++) {
       c = substr(s, i, 1)
@@ -535,7 +535,12 @@ walk="$(printf '%s' "$cmd" | awk '
           start = i; redirect = 0
         }
         if (c == "|") break
-        if (c == ">" || (c == "&" && substr(s, i + 1, 1) == ">")) {
+        # Keep << and <<< with their operands for the existing heredoc rules.
+        if (c == "<" && substr(s, i + 1, 1) == "<") {
+          while (substr(s, i + 1, 1) == "<") i++
+          continue
+        }
+        if (c == "<" || c == ">" || (c == "&" && substr(s, i + 1, 1) == ">")) {
           printf "%s ", substr(s, start, i - start)
           if (c == "&") i++
           if (substr(s, i + 1, 1) ~ /[>&|]/) i++
